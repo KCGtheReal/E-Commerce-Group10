@@ -14,7 +14,8 @@
         "oAuthBrandDisplayName": "RESET",
         "supportEmail": "kongchhunyt@gmail.com",
         "authorizedRedirectUris": [
-          "https://reset-store-ecommerce.firebaseapp.com/__/auth/handler"
+          "https://reset-store-ecommerce.firebaseapp.com/__/auth/handler",
+          "https://e-commerce-clothing-gray.vercel.app/__/auth/handler"
         ]
       }
     }

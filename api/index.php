@@ -173,4 +173,23 @@ if (! file_exists($dbTarget)) {
     }
 }
 
+$schemaMarker = '/tmp/.reset_firebase_schema_v1';
+if (! file_exists($schemaMarker) && file_exists($dbTarget) && class_exists(PDO::class)) {
+    try {
+        $pdo = new PDO('sqlite:'.$dbTarget);
+        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $cols = $pdo->query('PRAGMA table_info(users)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (is_array($cols) && ! empty($cols) && ! in_array('firebase_uid', $cols, true)) {
+            $pdo->exec('ALTER TABLE users ADD COLUMN firebase_uid VARCHAR(128) NULL');
+            $pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS users_firebase_uid_unique ON users (firebase_uid)');
+        }
+        $pdo->exec("CREATE TABLE IF NOT EXISTS fcm_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, user_id INTEGER NOT NULL, token VARCHAR(512) NOT NULL, platform VARCHAR(24) NOT NULL DEFAULT 'android', device_name VARCHAR(100) NULL, last_seen_at DATETIME NULL, created_at DATETIME NULL, updated_at DATETIME NULL, FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE)");
+        $pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS fcm_tokens_token_unique ON fcm_tokens (token)');
+        $pdo->exec('CREATE INDEX IF NOT EXISTS fcm_tokens_user_id_index ON fcm_tokens (user_id)');
+        @touch($schemaMarker);
+    } catch (Throwable) {
+        // Leave schema untouched if inspected outside a migrated database.
+    }
+}
+
 require __DIR__.'/../public/index.php';

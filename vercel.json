@@ -58,6 +58,21 @@
       "dest": "/public/robots.txt"
     },
     {
+      "src": "/__/auth/(.*)",
+      "dest": "https://reset-store-ecommerce.firebaseapp.com/__/auth/$1"
+    },
+    {
+      "src": "/__/firebase/(.*)",
+      "dest": "https://reset-store-ecommerce.firebaseapp.com/__/firebase/$1"
+    },
+    {
+      "src": "/(.*)",
+      "headers": {
+        "Cross-Origin-Opener-Policy": "same-origin-allow-popups"
+      },
+      "continue": true
+    },
+    {
       "src": "/(.*)",
       "dest": "/api/index.php"
     }
@@ -80,6 +95,8 @@
     "LOG_CHANNEL": "stderr",
     "DB_CONNECTION": "sqlite",
     "DB_DATABASE": "/tmp/database.sqlite",
+    "FIREBASE_ENABLED": "true",
+    "FIREBASE_PROJECT_ID": "reset-store-ecommerce",
     "BAKONG_TOKEN": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiZWZiZTRkYjdmNzIxNDhjYyJ9LCJpYXQiOjE3ODk4ODYyNDAsImV4cCI6MTc5NzY2MjI0MH0.S5M4jtGTUyy4AcQJDO8Zc7VQX7yAk-fvqVkikwmXgcM",
     "BAKONG_ACCOUNT_ID": "rathana_kongchhun@bkrt",
     "BAKONG_MERCHANT_NAME": "RESET Store",

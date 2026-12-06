@@ -780,6 +780,7 @@ class FirebaseIntegrationSuiteTest extends TestCase
             ->assertSee('signInWithPopup', false)
             ->assertSee('signInWithRedirect', false)
             ->assertSee('getRedirectResult', false)
+            ->assertSee('e-commerce-clothing-gray.vercel.app', false)
             ->assertSee('/forgot-password', false);
 
         $this->get('/register')

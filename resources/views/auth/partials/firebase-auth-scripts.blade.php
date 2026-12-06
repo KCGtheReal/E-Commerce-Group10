@@ -9,9 +9,14 @@
         signInWithRedirect
     } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
 
+    const sameOriginAuthHosts = ['e-commerce-clothing-gray.vercel.app'];
+    const resolvedAuthDomain = sameOriginAuthHosts.includes(window.location.hostname)
+        ? window.location.host
+        : 'reset-store-ecommerce.firebaseapp.com';
+
     const firebaseConfig = {
         apiKey: 'AIzaSyAl6uIP23GKZUdmuyZ_Pvkh9nN3GSUmrvQ',
-        authDomain: 'reset-store-ecommerce.firebaseapp.com',
+        authDomain: resolvedAuthDomain,
         projectId: 'reset-store-ecommerce',
         storageBucket: 'reset-store-ecommerce.firebasestorage.app',
         messagingSenderId: '380926366953',

@@ -42,6 +42,9 @@ if (! function_exists('reset_discover_firestore_tunnels')) {
     /**
      * Discover active tunnel URLs from public Cloud Firestore `settings/runtime_endpoints`.
      *
+     * Never caches empty results across requests so newly-started PC tunnels or transient
+     * cold-start DNS/TLS delays recover immediately on the next request.
+     *
      * @return array<int, string>
      */
     function reset_discover_firestore_tunnels(int $cacheTtlSeconds = 25): array
@@ -49,26 +52,39 @@ if (! function_exists('reset_discover_firestore_tunnels')) {
         $cacheFile = '/tmp/pc_runtime_endpoints.json';
         if (file_exists($cacheFile) && (time() - (int) @filemtime($cacheFile)) < $cacheTtlSeconds) {
             $cached = json_decode((string) @file_get_contents($cacheFile), true);
-            if (is_array($cached) && isset($cached['candidates']) && is_array($cached['candidates'])) {
+            if (is_array($cached) && ! empty($cached['candidates']) && is_array($cached['candidates'])) {
                 return array_values(array_filter(array_map('reset_normalize_origin_url', $cached['candidates'])));
             }
         }
 
-        if (! extension_loaded('curl')) {
-            return [];
-        }
-
         $firestoreUrl = 'https://firestore.googleapis.com/v1/projects/reset-store-ecommerce/databases/(default)/documents/settings/runtime_endpoints';
-        $ch = curl_init($firestoreUrl);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 800);
-        curl_setopt($ch, CURLOPT_TIMEOUT_MS, 1200);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json']);
+        $raw = false;
+        $httpCode = 0;
 
-        $raw = curl_exec($ch);
-        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        if (extension_loaded('curl')) {
+            $ch = curl_init($firestoreUrl);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 2500);
+            curl_setopt($ch, CURLOPT_TIMEOUT_MS, 4000);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json']);
+
+            $raw = curl_exec($ch);
+            $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+        } elseif (filter_var(ini_get('allow_url_fopen'), FILTER_VALIDATE_BOOLEAN)) {
+            $ctx = stream_context_create([
+                'http' => [
+                    'method' => 'GET',
+                    'timeout' => 3.5,
+                    'header' => "Accept: application/json\r\n",
+                ],
+            ]);
+            $raw = @file_get_contents($firestoreUrl, false, $ctx);
+            if (is_string($raw) && $raw !== '') {
+                $httpCode = 200;
+            }
+        }
 
         $candidates = [];
         if (is_string($raw) && $httpCode === 200) {
@@ -84,7 +100,9 @@ if (! function_exists('reset_discover_firestore_tunnels')) {
             }
         }
 
-        @file_put_contents($cacheFile, (string) json_encode(['candidates' => $candidates, 'fetched_at' => time()]));
+        if ($candidates !== []) {
+            @file_put_contents($cacheFile, (string) json_encode(['candidates' => $candidates, 'fetched_at' => time()]));
+        }
 
         return $candidates;
     }
@@ -97,7 +115,7 @@ if (! function_exists('reset_resolve_backend_candidates')) {
      * @param  array<int, string>  $discoveredUrls
      * @return array<int, string>
      */
-    function reset_resolve_backend_candidates(?string $envBackendUrl, array $discoveredUrls, int $offlineTtlSeconds = 20): array
+    function reset_resolve_backend_candidates(?string $envBackendUrl, array $discoveredUrls, int $offlineTtlSeconds = 10): array
     {
         $all = [];
         $envNormalized = reset_normalize_origin_url($envBackendUrl);
@@ -189,16 +207,16 @@ $publicHost = (string) ($_SERVER['HTTP_HOST'] ?? 'e-commerce-clothing-gray.verce
 $publicOrigin = 'https://'.$publicHost;
 
 $envBackendUrl = getenv('BACKEND_PC_URL');
+if (! is_string($envBackendUrl) || trim($envBackendUrl) === '') {
+    $envBackendUrl = $_ENV['BACKEND_PC_URL'] ?? $_SERVER['BACKEND_PC_URL'] ?? null;
+}
 $envNormalized = reset_normalize_origin_url(is_string($envBackendUrl) ? $envBackendUrl : null);
 
-$candidates = [];
-if ($envNormalized !== null) {
-    $candidates = reset_resolve_backend_candidates($envNormalized, reset_discover_firestore_tunnels());
-} elseif (extension_loaded('curl')) {
-    $candidates = reset_resolve_backend_candidates(null, reset_discover_firestore_tunnels());
-}
+$hasCurl = extension_loaded('curl');
+$discovered = reset_discover_firestore_tunnels();
+$candidates = reset_resolve_backend_candidates($envNormalized, $discovered);
 
-if ($candidates !== [] && extension_loaded('curl')) {
+if ($candidates !== [] && $hasCurl) {
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
     $body = null;
     if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
@@ -266,8 +284,8 @@ if ($candidates !== [] && extension_loaded('curl')) {
         curl_setopt($ch, CURLOPT_HEADER, true);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_NOSIGNAL, 1);
-        curl_setopt($ch, CURLOPT_TIMEOUT_MS, 10000);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 2500);
+        curl_setopt($ch, CURLOPT_TIMEOUT_MS, 12000);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 3500);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
 
         $response = curl_exec($ch);
@@ -288,6 +306,7 @@ if ($candidates !== [] && extension_loaded('curl')) {
 
                 http_response_code($httpCode);
                 header('Cross-Origin-Opener-Policy: same-origin-allow-popups', true);
+                header('X-Reset-Gateway: proxied', true);
 
                 foreach (explode("\r\n", $rawHeaders) as $line) {
                     $forwardedHeader = reset_rewrite_proxy_header_line($line, $targetOrigin, $publicOrigin, $publicHost);
@@ -310,6 +329,11 @@ if ($candidates !== [] && extension_loaded('curl')) {
             header("X-Gateway-Fallback: curl-err-{$errno}-{$err}", false);
         }
     }
+    header('X-Reset-Gateway: fallback-tunnel-unreachable', true);
+} elseif (! $hasCurl) {
+    header('X-Reset-Gateway: fallback-no-curl', true);
+} else {
+    header('X-Reset-Gateway: fallback-no-candidates', true);
 }
 
 // ---------------------------------------------------------

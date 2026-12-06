@@ -6,6 +6,7 @@ window.Alpine = Alpine;
 Alpine.data('cartDrawer', () => ({
     open: false,
     loading: false,
+    lastFetchedAt: 0,
     itemCount: 0,
     items: [],
     subtotalCents: 0,
@@ -26,17 +27,30 @@ Alpine.data('cartDrawer', () => ({
 
     init() {
         this.fetchCart();
-        window.addEventListener('cart-updated', () => this.fetchCart());
+        window.addEventListener('cart-updated', () => this.fetchCart(true));
         window.addEventListener('open-cart', () => {
             this.open = true;
-            this.fetchCart();
+            this.fetchCart(true);
+        });
+        window.addEventListener('page-navigated', () => this.fetchCart());
+        window.addEventListener('focus', () => this.fetchCart());
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                this.fetchCart();
+            }
         });
     },
 
-    async fetchCart() {
+    async fetchCart(force = false) {
+        const now = Date.now();
+        if (!force && (now - this.lastFetchedAt) < 1500) {
+            return;
+        }
+        this.lastFetchedAt = now;
         try {
             const response = await fetch('/cart/data', {
-                headers: { 'Accept': 'application/json' }
+                headers: { 'Accept': 'application/json' },
+                cache: 'no-store'
             });
             if (response.ok) {
                 const data = await response.json();
@@ -504,9 +518,20 @@ Alpine.start();
     const MAX_CACHE_AGE_MS = 120000; // 2 minutes TTL
     let isNavigating = false;
 
+    function isUncachedDynamicPath(pathname) {
+        const lower = (pathname || '').toLowerCase();
+        return lower.startsWith('/cart') || lower.startsWith('/checkout') || lower.startsWith('/account');
+    }
+
     async function fetchPage(url) {
         const cleanUrl = url.split('#')[0];
-        const cached = pageCache.get(cleanUrl);
+        let pathname = '';
+        try {
+            pathname = new URL(cleanUrl, window.location.href).pathname;
+        } catch {}
+
+        const skipCache = isUncachedDynamicPath(pathname);
+        const cached = skipCache ? null : pageCache.get(cleanUrl);
         if (cached && (Date.now() - cached.timestamp < MAX_CACHE_AGE_MS)) {
             return cached;
         }
@@ -541,7 +566,9 @@ Alpine.start();
                 timestamp: Date.now(),
             };
 
-            pageCache.set(cleanUrl, pageData);
+            if (!skipCache) {
+                pageCache.set(cleanUrl, pageData);
+            }
             return pageData;
         } catch {
             return null;

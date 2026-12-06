@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\SetApiContext;
 use App\Http\Middleware\SetLocale;
+use App\Http\Middleware\TrustVercelProxyHost;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -26,6 +27,7 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->trustProxies(at: '*');
+        $middleware->prepend(TrustVercelProxyHost::class);
         $middleware->web(append: [
             SetLocale::class,
         ]);

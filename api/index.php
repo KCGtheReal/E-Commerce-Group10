@@ -6,142 +6,309 @@ declare(strict_types=1);
  * RESET E-Commerce - Vercel Serverless Gateway & High-Performance Fallback
  *
  * When the user runs 'run-presentation.bat' on their PC in Cambodia, all dynamic
- * requests are seamlessly proxied to the PC backend so the National Bank of Cambodia
- * (NBC) Bakong KHQR verification succeeds from Cambodian IP/DNS with zero session split.
+ * requests are seamlessly proxied to the PC backend (via BACKEND_PC_URL or the
+ * live tunnel_url published in Cloud Firestore `settings/runtime_endpoints`) so
+ * cart, orders, customer accounts, and Bakong KHQR stay unified with the APK.
  *
- * If the PC backend is offline, requests immediately execute on Vercel's Edge Serverless
- * fallback without long timeouts.
+ * If the PC backend is offline, requests immediately execute on Vercel's Edge
+ * Serverless fallback without long timeouts.
  */
+if (! function_exists('reset_normalize_origin_url')) {
+    function reset_normalize_origin_url(?string $raw): ?string
+    {
+        $value = trim((string) $raw);
+        if ($value === '') {
+            return null;
+        }
+
+        $parsed = parse_url($value);
+        if (! is_array($parsed)) {
+            return null;
+        }
+
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        $host = trim((string) ($parsed['host'] ?? ''));
+        if (! in_array($scheme, ['http', 'https'], true) || $host === '') {
+            return null;
+        }
+
+        $port = isset($parsed['port']) ? ':'.(int) $parsed['port'] : '';
+
+        return "{$scheme}://{$host}{$port}";
+    }
+}
+
+if (! function_exists('reset_discover_firestore_tunnels')) {
+    /**
+     * Discover active tunnel URLs from public Cloud Firestore `settings/runtime_endpoints`.
+     *
+     * @return array<int, string>
+     */
+    function reset_discover_firestore_tunnels(int $cacheTtlSeconds = 25): array
+    {
+        $cacheFile = '/tmp/pc_runtime_endpoints.json';
+        if (file_exists($cacheFile) && (time() - (int) @filemtime($cacheFile)) < $cacheTtlSeconds) {
+            $cached = json_decode((string) @file_get_contents($cacheFile), true);
+            if (is_array($cached) && isset($cached['candidates']) && is_array($cached['candidates'])) {
+                return array_values(array_filter(array_map('reset_normalize_origin_url', $cached['candidates'])));
+            }
+        }
+
+        if (! extension_loaded('curl')) {
+            return [];
+        }
+
+        $firestoreUrl = 'https://firestore.googleapis.com/v1/projects/reset-store-ecommerce/databases/(default)/documents/settings/runtime_endpoints';
+        $ch = curl_init($firestoreUrl);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 800);
+        curl_setopt($ch, CURLOPT_TIMEOUT_MS, 1200);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json']);
+
+        $raw = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        $candidates = [];
+        if (is_string($raw) && $httpCode === 200) {
+            $doc = json_decode($raw, true);
+            $fields = $doc['fields']['value']['mapValue']['fields'] ?? [];
+            if (is_array($fields)) {
+                foreach (['tunnel_url', 'localtunnel_url'] as $fieldKey) {
+                    $candidate = reset_normalize_origin_url($fields[$fieldKey]['stringValue'] ?? null);
+                    if ($candidate !== null && ! in_array($candidate, $candidates, true)) {
+                        $candidates[] = $candidate;
+                    }
+                }
+            }
+        }
+
+        @file_put_contents($cacheFile, (string) json_encode(['candidates' => $candidates, 'fetched_at' => time()]));
+
+        return $candidates;
+    }
+}
+
+if (! function_exists('reset_resolve_backend_candidates')) {
+    /**
+     * Build ordered list of reachable PC backend origins excluding recently failed ones.
+     *
+     * @param  array<int, string>  $discoveredUrls
+     * @return array<int, string>
+     */
+    function reset_resolve_backend_candidates(?string $envBackendUrl, array $discoveredUrls, int $offlineTtlSeconds = 20): array
+    {
+        $all = [];
+        $envNormalized = reset_normalize_origin_url($envBackendUrl);
+        if ($envNormalized !== null) {
+            $all[] = $envNormalized;
+        }
+        foreach ($discoveredUrls as $url) {
+            $normalized = reset_normalize_origin_url($url);
+            if ($normalized !== null && ! in_array($normalized, $all, true)) {
+                $all[] = $normalized;
+            }
+        }
+
+        $active = [];
+        foreach ($all as $origin) {
+            $marker = '/tmp/pc_tunnel_offline_'.sha1($origin);
+            if (file_exists($marker) && (time() - (int) @filemtime($marker)) < $offlineTtlSeconds) {
+                continue;
+            }
+            $active[] = $origin;
+        }
+
+        return $active;
+    }
+}
+
+if (! function_exists('reset_rewrite_proxy_header_line')) {
+    /**
+     * Filter hop-by-hop headers and rewrite redirect/cookie domains from tunnel origin to public Vercel host.
+     */
+    function reset_rewrite_proxy_header_line(string $line, string $targetOrigin, string $publicOrigin, string $publicHost): ?string
+    {
+        $trimmed = trim($line);
+        if ($trimmed === '' || stripos($trimmed, 'HTTP/') === 0) {
+            return null;
+        }
+
+        $lower = strtolower($trimmed);
+        foreach (['transfer-encoding:', 'connection:', 'content-length:', 'content-encoding:'] as $skipPrefix) {
+            if (str_starts_with($lower, $skipPrefix)) {
+                return null;
+            }
+        }
+
+        $targetHost = (string) (parse_url($targetOrigin, PHP_URL_HOST) ?? '');
+
+        if (str_starts_with($lower, 'location:') && $targetHost !== '') {
+            $value = trim(substr($trimmed, strlen('Location:')));
+            foreach (["https://{$targetHost}", "http://{$targetHost}"] as $originPrefix) {
+                if (stripos($value, $originPrefix) === 0) {
+                    return 'Location: '.$publicOrigin.substr($value, strlen($originPrefix));
+                }
+            }
+
+            return "Location: {$value}";
+        }
+
+        if (str_starts_with($lower, 'set-cookie:') && $targetHost !== '') {
+            $rewritten = preg_replace('/;\s*Domain=\.?'.preg_quote($targetHost, '/').'/i', '', $trimmed);
+
+            return is_string($rewritten) ? $rewritten : $trimmed;
+        }
+
+        return $trimmed;
+    }
+}
+
+if (! function_exists('reset_is_tunnel_error_response')) {
+    function reset_is_tunnel_error_response(int $httpCode, string $body): bool
+    {
+        if (in_array($httpCode, [502, 503, 504, 530], true)) {
+            return true;
+        }
+
+        if ($httpCode >= 500 && (str_contains($body, 'Error 1033') || str_contains($body, 'Cloudflare Tunnel'))) {
+            return true;
+        }
+
+        return false;
+    }
+}
+
+if (defined('RESET_PROXY_HELPERS_ONLY')) {
+    return;
+}
+
 $uri = $_SERVER['REQUEST_URI'] ?? '/';
-$path = parse_url($uri, PHP_URL_PATH) ?: '/';
+$publicHost = (string) ($_SERVER['HTTP_HOST'] ?? 'e-commerce-clothing-gray.vercel.app');
+$publicOrigin = 'https://'.$publicHost;
 
-$backendUrl = getenv('BACKEND_PC_URL');
+$envBackendUrl = getenv('BACKEND_PC_URL');
+$envNormalized = reset_normalize_origin_url(is_string($envBackendUrl) ? $envBackendUrl : null);
 
-$offlineMarker = '/tmp/pc_tunnel_offline';
-$isRecentlyOffline = file_exists($offlineMarker) && (time() - filemtime($offlineMarker) < 30);
+$candidates = [];
+if ($envNormalized !== null) {
+    $candidates = reset_resolve_backend_candidates($envNormalized, reset_discover_firestore_tunnels());
+} elseif (extension_loaded('curl')) {
+    $candidates = reset_resolve_backend_candidates(null, reset_discover_firestore_tunnels());
+}
 
-if (! empty($backendUrl) && ! $isRecentlyOffline && extension_loaded('curl')) {
-    $targetUrl = rtrim($backendUrl, '/').$uri;
-
-    $ch = curl_init($targetUrl);
+if ($candidates !== [] && extension_loaded('curl')) {
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-    curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+    $body = null;
+    if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+        $rawBody = file_get_contents('php://input');
+        if ($rawBody !== false && $rawBody !== '') {
+            $body = $rawBody;
+        } elseif (! empty($_POST)) {
+            $body = http_build_query($_POST);
+        }
+    }
 
-    // Forward client headers
-    $forwardHeaders = [
+    $baseForwardHeaders = [
         'Bypass-Tunnel-Reminder: true',
-        'X-Forwarded-Host: '.($_SERVER['HTTP_HOST'] ?? 'e-commerce-clothing-gray.vercel.app'),
+        'X-Forwarded-Host: '.$publicHost,
         'X-Forwarded-Proto: https',
         'X-Forwarded-For: '.($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'),
+        'X-Reset-Public-Host: '.$publicHost,
+        'X-Reset-Public-Proto: https',
     ];
 
     $headersCaptured = [];
     if (function_exists('getallheaders')) {
         foreach (getallheaders() as $name => $val) {
-            $lower = strtolower($name);
+            $lower = strtolower((string) $name);
             if (in_array($lower, ['host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding'], true)) {
                 continue;
             }
             $headersCaptured[$lower] = true;
-            $forwardHeaders[] = "$name: $val";
+            $baseForwardHeaders[] = "$name: $val";
         }
     }
 
     $contentType = $_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? null;
     if (! isset($headersCaptured['content-type']) && ! empty($contentType)) {
-        $forwardHeaders[] = 'Content-Type: '.$contentType;
-        $headersCaptured['content-type'] = true;
+        $baseForwardHeaders[] = 'Content-Type: '.$contentType;
     }
-
     if (! isset($headersCaptured['cookie']) && ! empty($_SERVER['HTTP_COOKIE'])) {
-        $forwardHeaders[] = 'Cookie: '.$_SERVER['HTTP_COOKIE'];
-        $headersCaptured['cookie'] = true;
+        $baseForwardHeaders[] = 'Cookie: '.$_SERVER['HTTP_COOKIE'];
     }
-
     if (! isset($headersCaptured['accept']) && ! empty($_SERVER['HTTP_ACCEPT'])) {
-        $forwardHeaders[] = 'Accept: '.$_SERVER['HTTP_ACCEPT'];
-        $headersCaptured['accept'] = true;
+        $baseForwardHeaders[] = 'Accept: '.$_SERVER['HTTP_ACCEPT'];
     }
-
     if (! isset($headersCaptured['authorization']) && ! empty($_SERVER['HTTP_AUTHORIZATION'])) {
-        $forwardHeaders[] = 'Authorization: '.$_SERVER['HTTP_AUTHORIZATION'];
-        $headersCaptured['authorization'] = true;
+        $baseForwardHeaders[] = 'Authorization: '.$_SERVER['HTTP_AUTHORIZATION'];
     }
-
     if (! isset($headersCaptured['x-csrf-token']) && ! empty($_SERVER['HTTP_X_CSRF_TOKEN'])) {
-        $forwardHeaders[] = 'X-CSRF-TOKEN: '.$_SERVER['HTTP_X_CSRF_TOKEN'];
-        $headersCaptured['x-csrf-token'] = true;
+        $baseForwardHeaders[] = 'X-CSRF-TOKEN: '.$_SERVER['HTTP_X_CSRF_TOKEN'];
     }
-
     if (! isset($headersCaptured['x-xsrf-token']) && ! empty($_SERVER['HTTP_X_XSRF_TOKEN'])) {
-        $forwardHeaders[] = 'X-XSRF-TOKEN: '.$_SERVER['HTTP_X_XSRF_TOKEN'];
-        $headersCaptured['x-xsrf-token'] = true;
+        $baseForwardHeaders[] = 'X-XSRF-TOKEN: '.$_SERVER['HTTP_X_XSRF_TOKEN'];
     }
-
     if (! isset($headersCaptured['user-agent']) && ! empty($_SERVER['HTTP_USER_AGENT'])) {
-        $forwardHeaders[] = 'User-Agent: '.$_SERVER['HTTP_USER_AGENT'];
-        $headersCaptured['user-agent'] = true;
+        $baseForwardHeaders[] = 'User-Agent: '.$_SERVER['HTTP_USER_AGENT'];
     }
 
-    if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
-        $body = file_get_contents('php://input');
-        if ($body !== false && $body !== '') {
+    foreach ($candidates as $targetOrigin) {
+        $targetUrl = rtrim($targetOrigin, '/').$uri;
+        $ch = curl_init($targetUrl);
+        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+        if ($body !== null) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
-        } elseif (! empty($_POST)) {
-            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($_POST));
         }
-    }
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $baseForwardHeaders);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_HEADER, true);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        curl_setopt($ch, CURLOPT_NOSIGNAL, 1);
+        curl_setopt($ch, CURLOPT_TIMEOUT_MS, 10000);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 2500);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
 
-    curl_setopt($ch, CURLOPT_HTTPHEADER, $forwardHeaders);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_HEADER, true);
-    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-    curl_setopt($ch, CURLOPT_NOSIGNAL, 1);
-    curl_setopt($ch, CURLOPT_TIMEOUT_MS, 10000); // 10s max timeout for request execution
-    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 2500); // 2.5s connect timeout
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        $response = curl_exec($ch);
+        $offlineMarker = '/tmp/pc_tunnel_offline_'.sha1($targetOrigin);
 
-    $response = curl_exec($ch);
-
-    if ($response !== false) {
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
-        curl_close($ch);
-
-        // If tunnel returned 502/503/504 (PC offline or tunnel dropped), fall back to local Vercel copy
-        if ($httpCode !== 502 && $httpCode !== 503 && $httpCode !== 504) {
-            if (file_exists($offlineMarker)) {
-                @unlink($offlineMarker);
-            }
+        if ($response !== false) {
+            $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $headerSize = (int) curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+            curl_close($ch);
 
             $rawHeaders = substr($response, 0, $headerSize);
-            $body = substr($response, $headerSize);
+            $respBody = substr($response, $headerSize);
 
-            http_response_code($httpCode);
+            if (! reset_is_tunnel_error_response($httpCode, $respBody)) {
+                if (file_exists($offlineMarker)) {
+                    @unlink($offlineMarker);
+                }
 
-            foreach (explode("\r\n", $rawHeaders) as $line) {
-                if (empty($line) || stripos($line, 'HTTP/') === 0) {
-                    continue;
+                http_response_code($httpCode);
+                header('Cross-Origin-Opener-Policy: same-origin-allow-popups', true);
+
+                foreach (explode("\r\n", $rawHeaders) as $line) {
+                    $forwardedHeader = reset_rewrite_proxy_header_line($line, $targetOrigin, $publicOrigin, $publicHost);
+                    if ($forwardedHeader !== null) {
+                        header($forwardedHeader, false);
+                    }
                 }
-                $lower = strtolower($line);
-                if (str_starts_with($lower, 'transfer-encoding:') || str_starts_with($lower, 'connection:')) {
-                    continue;
-                }
-                header($line, false);
+
+                echo $respBody;
+                exit;
             }
 
-            echo $body;
-            exit;
-        } else {
             @touch($offlineMarker);
-            header("X-Gateway-Fallback: tunnel-http-$httpCode", false);
+            header("X-Gateway-Fallback: tunnel-http-{$httpCode}", false);
+        } else {
+            $err = curl_error($ch);
+            $errno = curl_errno($ch);
+            curl_close($ch);
+            @touch($offlineMarker);
+            header("X-Gateway-Fallback: curl-err-{$errno}-{$err}", false);
         }
-    } else {
-        $err = curl_error($ch);
-        $errno = curl_errno($ch);
-        curl_close($ch);
-        @touch($offlineMarker);
-        header("X-Gateway-Fallback: curl-err-$errno-$err", false);
     }
 }
 
@@ -191,5 +358,9 @@ if (! file_exists($schemaMarker) && file_exists($dbTarget) && class_exists(PDO::
         // Leave schema untouched if inspected outside a migrated database.
     }
 }
+
+// Prevent Symfony/Laravel from stripping "/api" when Vercel invokes /api/index.php
+$_SERVER['SCRIPT_NAME'] = '/index.php';
+$_SERVER['PHP_SELF'] = '/index.php';
 
 require __DIR__.'/../public/index.php';

@@ -9,17 +9,27 @@ rules_version = '2';
 //
 // Architecture Overview:
 // - `Website Project` (Laravel 13 + Filament v3 Admin) is the sole
-//   authoritative writer using Google Service Account credentials via
+//   authoritative ACID writer using Google Service Account credentials via
 //   `FirebaseFirestoreService` (Firestore REST API v1), which bypasses client
 //   Security Rules via IAM.
 // - `Mobile Project` (Flutter Web/Android/iOS) uses Laravel REST APIs
-//   (`/api/v1/*`) with custom `ApiToken` Bearer auth and HMAC-signed
-//   `X-Order-Token` headers (NOT Firebase Auth) for carts, checkout, Bakong
-//   KHQR payments, accounts, and order lookups.
-// - FlutterFire (`cloud_firestore`) is used strictly as a read-only client for
-//   non-PII public storefront data.
+//   (`/api/v1/*`) with `ApiToken` Bearer auth and HMAC-signed `X-Order-Token`
+//   headers for carts, checkout, Bakong KHQR payments, and account mutations,
+//   alongside Firebase Auth (`request.auth != null`) for Customer Login and
+//   FlutterFire (`cloud_firestore`) for real-time read/stream access.
+// - FlutterFire (`cloud_firestore`) is strictly read-only:
+//   * Public non-PII storefront collections (`categories`, published
+//     `products`, allowlisted `settings`, approved `reviews`) are readable
+//     publicly.
+//   * `/orders/{orderNumber}` is readable/streamable ONLY by the signed-in
+//     Firebase Auth customer whose `request.auth.uid` matches the order's
+//     non-empty `firebase_uid` field.
+//   * `discounts` and `payments` remain completely denied to direct clients.
 // - Consequently, ALL client writes (`create`, `update`, `delete`) across ALL
-//   collections are unconditionally denied (`allow write: if false;`).
+//   collections are unconditionally denied (`allow write: if false;`) so clients
+//   cannot spoof order totals, payment statuses, or stock reservations.
+// - Firebase Storage rules are intentionally excluded (product images remain
+//   URL-referenced rather than stored in Firebase Storage).
 // =============================================================================
 
 // =============================================================================
@@ -85,7 +95,7 @@ rules_version = '2';
 //   - updated_at: timestamp (required)
 //
 // Collection: settings
-// Document ID: {settingKey} (allowlisted Setting.key in SETTINGS_PUBLIC_ALLOWLIST)
+// Document ID: {settingKey} (allowlisted Setting.key in SETTINGS_PUBLIC_ALLOWLIST or 'runtime_endpoints')
 // Fields:
 //   - key: string (required)
 //   - group: string (required)
@@ -108,9 +118,11 @@ rules_version = '2';
 //
 // Collection: orders
 // Document ID: {orderNumber} (Order.number, e.g. 'RST-2026-00001')
-// Fields (PII-sanitized mirror; excludes email, phone, user_id, street_address, billing_address, notes):
+// Fields (PII-sanitized mirror; excludes email, phone, street_address, billing_address, customer_notes, refund_note):
 //   - id: int (required)
 //   - number: string (required)
+//   - user_id: int | null (nullable; internal Laravel User.id reference)
+//   - firebase_uid: string | null (nullable; Firebase Auth UID of signed-in owner, null for guest orders)
 //   - status: string (required: 'pending_payment' | 'paid' | 'packed' | 'shipped' | 'delivered' | 'cancelled' | 'expired' | 'refunded')
 //   - currency: string (required: 'KHR' | 'USD')
 //   - exchange_rate: int (required)
@@ -123,12 +135,14 @@ rules_version = '2';
 //   - total_charged_currency_amount: float (required)
 //   - province: string | null (nullable)
 //   - items_count: int (required)
+//   - items: list<map> (required — non-PII order line item snapshots)
 //   - shipping_carrier: string | null (nullable)
 //   - tracking_number: string | null (nullable)
 //   - paid_at: timestamp | null (nullable)
 //   - shipped_at: timestamp | null (nullable)
 //   - delivered_at: timestamp | null (nullable)
 //   - cancelled_at: timestamp | null (nullable)
+//   - created_at: timestamp (required)
 //   - updated_at: timestamp (required)
 //
 // Collection: payments
@@ -154,19 +168,45 @@ service cloud.firestore {
     // Helper Functions
     // =========================================================================
 
+    // Check if the request comes from a signed-in Firebase Auth user.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the signed-in Firebase Auth user owns the target non-empty UID.
+    function isOwner(userId) {
+      return isAuthenticated() &&
+             userId is string &&
+             userId.size() > 0 &&
+             userId == request.auth.uid;
+    }
+
     // Only published products are visible on public storefront channels.
     // Note: FirebaseFirestoreService::buildProductPayload() writes `is_published`
     // (not `is_active`), and FirebaseSyncObserver upserts unpublished products
     // with `is_published: false` instead of deleting them.
     // Client list queries MUST include `.where('is_published', isEqualTo: true)`.
     function isPublishedProduct() {
-      return resource.data.is_published == true;
+      return resource != null &&
+             resource.data.is_published is bool &&
+             resource.data.is_published == true;
     }
 
     // Defense-in-depth: only approved reviews may ever be read by clients.
     // Client list queries MUST include `.where('is_approved', isEqualTo: true)`.
     function isApprovedReview() {
-      return resource.data.is_approved == true;
+      return resource != null &&
+             resource.data.is_approved is bool &&
+             resource.data.is_approved == true;
+    }
+
+    // Signed-in Firebase Auth customers may read/stream ONLY their own mirrored
+    // order documents (`firebase_uid == request.auth.uid`). Guest orders
+    // (`firebase_uid == null`) and missing documents are denied.
+    function isOrderOwner() {
+      return isAuthenticated() &&
+             resource != null &&
+             isOwner(resource.data.firebase_uid);
     }
 
     // =========================================================================
@@ -187,7 +227,7 @@ service cloud.firestore {
     }
 
     // Public storefront settings only; FirebaseFirestoreService restricts writes
-    // strictly to SETTINGS_PUBLIC_ALLOWLIST (no internal/secret keys synced).
+    // strictly to SETTINGS_PUBLIC_ALLOWLIST (and `runtime_endpoints` for local discovery).
     match /settings/{settingKey} {
       allow read: if true;
       allow write: if false;
@@ -200,19 +240,26 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // Customer-Scoped Read-Only Order Mirrors (Firebase Auth Required)
+    // =========================================================================
+
+    // Signed-in Firebase Auth customers can read/stream ONLY their own orders
+    // mirrored by Laravel (`firebase_uid == request.auth.uid`).
+    // All writes remain denied: Laravel + SQLite Bakong KHQR is the sole ACID
+    // writer via Google Service Account IAM so clients cannot spoof order totals,
+    // payment statuses, or stock reservations.
+    match /orders/{orderNumber} {
+      allow read: if isOrderOwner();
+      allow write: if false;
+    }
+
+    // =========================================================================
     // Server-Only / Confidential Collections (Zero Direct Client Access)
     // =========================================================================
 
     // Promo codes and discount rules are validated exclusively server-side via
     // Laravel `POST /api/v1/cart/discount` to prevent code/rule enumeration.
     match /discounts/{discountId} {
-      allow read, write: if false;
-    }
-
-    // Customer orders must only be accessed through authenticated or HMAC-signed
-    // Laravel endpoints (`/api/v1/account/orders/*`, `/api/v1/orders/*` with `X-Order-Token`),
-    // never via guessable `{orderNumber}` document IDs or collection scans.
-    match /orders/{orderNumber} {
       allow read, write: if false;
     }
 

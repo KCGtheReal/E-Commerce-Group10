@@ -9,6 +9,7 @@ use App\Filament\Resources\OrderResource\Pages;
 use App\Mail\OrderStatusUpdatedMail;
 use App\Models\Order;
 use App\Services\BakongService;
+use App\Services\FirebaseMessagingService;
 use App\Services\OrderService;
 use Filament\Forms;
 use Filament\Forms\Form;
@@ -16,6 +17,7 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
 class OrderResource extends Resource
@@ -290,14 +292,25 @@ class OrderResource extends Resource
                         }
 
                         $record->update($updates);
+                        $customMsg = ! empty($data['status_message']) ? (string) $data['status_message'] : null;
 
                         if (! empty($data['notify_customer']) && $record->email) {
-                            $customMsg = ! empty($data['status_message']) ? (string) $data['status_message'] : null;
                             try {
                                 Mail::to($record->email)->send(new OrderStatusUpdatedMail($record, $customMsg));
                             } catch (\Throwable $e) {
                                 report($e);
                             }
+                        }
+
+                        try {
+                            app(FirebaseMessagingService::class)->sendOrderStatusNotification(
+                                $record->fresh() ?? $record,
+                                $customMsg
+                            );
+                        } catch (\Throwable $e) {
+                            Log::warning('FCM fulfillment notification failed safely: '.$e->getMessage(), [
+                                'order_id' => $record->id,
+                            ]);
                         }
 
                         Notification::make()

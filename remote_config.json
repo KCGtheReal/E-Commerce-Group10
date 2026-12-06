@@ -1,0 +1,32 @@
+{
+  "parameters": {
+    "promo_banner_enabled": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "valueType": "BOOLEAN",
+      "description": "Toggle top storefront promotional announcement banner"
+    },
+    "promo_banner_en": {
+      "defaultValue": {
+        "value": "Free nationwide delivery on orders over 200,000 ៛ • Instant Bakong KHQR Checkout"
+      },
+      "valueType": "STRING",
+      "description": "English promotional banner copy"
+    },
+    "promo_banner_km": {
+      "defaultValue": {
+        "value": "ដឹកជញ្ជូនឥតគិតថ្លៃទូទាំងប្រទេសសម្រាប់ការបញ្ជាទិញចាប់ពី 200,000 ៛ • ទូទាត់ភ្លាមៗតាមបាគង KHQR"
+      },
+      "valueType": "STRING",
+      "description": "Khmer promotional banner copy"
+    },
+    "promo_banner_bg_hex": {
+      "defaultValue": {
+        "value": "#111111"
+      },
+      "valueType": "STRING",
+      "description": "Hex background color for promotional banner"
+    }
+  }
+}

@@ -59,6 +59,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::prefix('auth')->name('auth.')->group(function (): void {
         Route::post('/register', [AuthController::class, 'register'])->name('register');
         Route::post('/login', [AuthController::class, 'login'])->name('login');
+        Route::post('/firebase-login', [AuthController::class, 'firebaseLogin'])->name('firebase-login');
         Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->name('forgot-password');
 
         Route::middleware('auth.api')->group(function (): void {
@@ -78,6 +79,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/addresses', [AccountController::class, 'storeAddress'])->name('addresses.store');
         Route::put('/addresses/{address}', [AccountController::class, 'updateAddress'])->name('addresses.update');
         Route::delete('/addresses/{address}', [AccountController::class, 'destroyAddress'])->name('addresses.destroy');
+        Route::post('/fcm-token', [AccountController::class, 'registerFcmToken'])->name('fcm-token.store');
+        Route::delete('/fcm-token', [AccountController::class, 'removeFcmToken'])->name('fcm-token.destroy');
     });
 
     // Info Pages & Support

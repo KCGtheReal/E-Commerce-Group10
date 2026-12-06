@@ -93,6 +93,7 @@ class OpenApiSpecService
                             'id' => ['type' => 'integer'],
                             'name' => ['type' => 'string'],
                             'email' => ['type' => 'string', 'format' => 'email'],
+                            'firebase_uid' => ['type' => ['string', 'null']],
                             'phone' => ['type' => ['string', 'null']],
                             'role' => ['type' => 'string', 'enum' => ['admin', 'staff', 'customer']],
                             'email_verified_at' => ['type' => ['string', 'null'], 'format' => 'date-time'],
@@ -278,6 +279,7 @@ class OpenApiSpecService
                     'password' => ['type' => 'string'],
                     'password_confirmation' => ['type' => 'string'],
                     'device_name' => ['type' => 'string'],
+                    'firebase_id_token' => ['type' => 'string'],
                 ], ['name', 'email', 'phone', 'password', 'password_confirmation']), 201),
             ],
             '/api/v1/auth/login' => [
@@ -285,7 +287,16 @@ class OpenApiSpecService
                     'email' => ['type' => 'string', 'format' => 'email'],
                     'password' => ['type' => 'string'],
                     'device_name' => ['type' => 'string'],
+                    'firebase_id_token' => ['type' => 'string'],
                 ], ['email', 'password'])),
+            ],
+            '/api/v1/auth/firebase-login' => [
+                'post' => $this->op('Authentication', 'Authenticate via verified Firebase ID token, merge X-Cart-Token & issue Bearer token', $contextParams, [['CartToken' => []], []], $this->jsonBody([
+                    'id_token' => ['type' => 'string'],
+                    'name' => ['type' => 'string'],
+                    'phone' => ['type' => 'string'],
+                    'device_name' => ['type' => 'string'],
+                ], ['id_token'])),
             ],
             '/api/v1/auth/logout' => [
                 'post' => $this->op('Authentication', 'Revoke current Bearer API token', $contextParams, [['BearerAuth' => []]]),
@@ -348,6 +359,16 @@ class OpenApiSpecService
                 'delete' => $this->op('Customer Account', 'Delete saved delivery address', array_merge($contextParams, [
                     $this->pathParam('address', 'integer'),
                 ]), [['BearerAuth' => []]]),
+            ],
+            '/api/v1/account/fcm-token' => [
+                'post' => $this->op('Customer Account', 'Register or refresh Firebase Cloud Messaging device token', $contextParams, [['BearerAuth' => []]], $this->jsonBody([
+                    'token' => ['type' => 'string'],
+                    'platform' => ['type' => 'string', 'enum' => ['android', 'ios', 'web']],
+                    'device_name' => ['type' => 'string'],
+                ], ['token'])),
+                'delete' => $this->op('Customer Account', 'Unregister Firebase Cloud Messaging device token', $contextParams, [['BearerAuth' => []]], $this->jsonBody([
+                    'token' => ['type' => 'string'],
+                ], ['token'])),
             ],
             '/api/v1/pages/{slug}' => [
                 'get' => $this->op('Pages & Support', 'Fetch localized structured brand or policy page', array_merge($contextParams, [

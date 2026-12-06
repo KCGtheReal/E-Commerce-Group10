@@ -22,6 +22,7 @@ class UserResource extends JsonResource
             'id' => (int) $this->id,
             'name' => (string) $this->name,
             'email' => (string) $this->email,
+            'firebase_uid' => $this->firebase_uid,
             'phone' => $this->phone,
             'role' => $this->role?->value ?? (string) $this->role,
             'email_verified_at' => $this->email_verified_at?->toIso8601String(),

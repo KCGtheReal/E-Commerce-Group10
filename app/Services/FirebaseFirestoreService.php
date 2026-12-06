@@ -153,8 +153,11 @@ class FirebaseFirestoreService
      *
      * @param  array<string, mixed>  $credentials
      */
-    public function createServiceAccountJwt(array $credentials, ?int $now = null): string
-    {
+    public function createServiceAccountJwt(
+        array $credentials,
+        ?int $now = null,
+        string $scope = 'https://www.googleapis.com/auth/datastore'
+    ): string {
         $clientEmail = trim((string) ($credentials['client_email'] ?? ''));
         $privateKey = (string) ($credentials['private_key'] ?? '');
         $tokenUri = trim((string) ($credentials['token_uri'] ?? 'https://oauth2.googleapis.com/token'));
@@ -171,7 +174,7 @@ class FirebaseFirestoreService
 
         $claims = $this->base64UrlEncode((string) json_encode([
             'iss' => $clientEmail,
-            'scope' => 'https://www.googleapis.com/auth/datastore',
+            'scope' => $scope,
             'aud' => $tokenUri !== '' ? $tokenUri : 'https://oauth2.googleapis.com/token',
             'iat' => $issuedAt,
             'exp' => $issuedAt + 3600,
@@ -191,12 +194,14 @@ class FirebaseFirestoreService
     /**
      * @param  array<string, mixed>  $credentials
      */
-    public function getAccessToken(array $credentials): ?string
-    {
+    public function getAccessToken(
+        array $credentials,
+        string $scope = 'https://www.googleapis.com/auth/datastore'
+    ): ?string {
         $projectId = $this->resolveProjectId($credentials);
         $clientEmail = (string) ($credentials['client_email'] ?? '');
         $tokenUri = trim((string) ($credentials['token_uri'] ?? 'https://oauth2.googleapis.com/token'));
-        $cacheKey = 'firebase.oauth2.token.'.hash('sha256', "{$projectId}|{$clientEmail}|{$tokenUri}");
+        $cacheKey = 'firebase.oauth2.token.'.hash('sha256', "{$projectId}|{$clientEmail}|{$scope}|{$tokenUri}");
 
         $cached = Cache::get($cacheKey);
         if (is_string($cached) && $cached !== '') {
@@ -204,7 +209,7 @@ class FirebaseFirestoreService
         }
 
         try {
-            $jwt = $this->createServiceAccountJwt($credentials);
+            $jwt = $this->createServiceAccountJwt($credentials, null, $scope);
             $response = Http::asForm()
                 ->timeout((int) config('firebase.timeout_seconds', 10))
                 ->post($tokenUri, [
@@ -574,15 +579,28 @@ class FirebaseFirestoreService
     }
 
     /**
-     * Strictly sanitized Order mirror — excludes email, phone, user_id, street_address, billing_address, and notes.
+     * Strictly sanitized Order mirror — excludes email, phone, street_address, billing_address, and notes.
      *
      * @return array<string, mixed>
      */
     public function buildOrderPayload(Order $order): array
     {
+        $order->loadMissing([
+            'user:id,firebase_uid',
+            'items:id,order_id,product_name,variant_label,quantity,price_cents,subtotal_cents',
+        ]);
+
         $itemsCount = array_key_exists('items_count', $order->getAttributes())
             ? (int) $order->getAttribute('items_count')
-            : ($order->relationLoaded('items') ? $order->items->count() : $order->items()->count());
+            : $order->items->count();
+
+        $items = $order->items->map(static fn ($item): array => [
+            'product_name' => (string) $item->product_name,
+            'variant_label' => (string) $item->variant_label,
+            'quantity' => (int) $item->quantity,
+            'unit_price_cents' => (int) $item->price_cents,
+            'subtotal_cents' => (int) $item->subtotal_cents,
+        ])->values()->all();
 
         $province = is_array($order->shipping_address)
             ? ($order->shipping_address['province'] ?? null)
@@ -590,6 +608,8 @@ class FirebaseFirestoreService
 
         return [
             'id' => (int) $order->id,
+            'user_id' => $order->user_id !== null ? (int) $order->user_id : null,
+            'firebase_uid' => $order->user?->firebase_uid !== null ? (string) $order->user->firebase_uid : null,
             'number' => (string) $order->number,
             'status' => $order->status?->value ?? (string) $order->status,
             'currency' => (string) $order->currency,
@@ -603,12 +623,14 @@ class FirebaseFirestoreService
             'total_charged_currency_amount' => (float) $order->total_charged_currency_amount,
             'province' => $province !== null ? (string) $province : null,
             'items_count' => $itemsCount,
+            'items' => $items,
             'shipping_carrier' => $order->shipping_carrier,
             'tracking_number' => $order->tracking_number,
             'paid_at' => $order->paid_at,
             'shipped_at' => $order->shipped_at,
             'delivered_at' => $order->delivered_at,
             'cancelled_at' => $order->cancelled_at,
+            'created_at' => $order->created_at ?? now(),
             'updated_at' => $order->updated_at ?? now(),
         ];
     }
@@ -819,11 +841,15 @@ class FirebaseFirestoreService
                     $process('reviews', (string) $row->id, $this->buildReviewPayload($row), true);
                 }
             }),
-            'orders' => Order::query()->withCount('items')->orderBy('id')->chunk(100, function ($rows) use ($process): void {
-                foreach ($rows as $row) {
-                    $process('orders', (string) $row->number, $this->buildOrderPayload($row));
-                }
-            }),
+            'orders' => Order::query()
+                ->with(['user:id,firebase_uid', 'items:id,order_id,product_name,variant_label,quantity,price_cents,subtotal_cents'])
+                ->withCount('items')
+                ->orderBy('id')
+                ->chunk(100, function ($rows) use ($process): void {
+                    foreach ($rows as $row) {
+                        $process('orders', (string) $row->number, $this->buildOrderPayload($row));
+                    }
+                }),
             'payments' => Payment::query()->with('order:id,number')->orderBy('id')->chunk(100, function ($rows) use ($process): void {
                 foreach ($rows as $row) {
                     $process('payments', (string) $row->id, $this->buildPaymentPayload($row));

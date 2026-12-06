@@ -241,6 +241,7 @@ class OrderService
 
             $this->telegramService->notifyOrderPaid($lockedOrder);
             $this->schedulePostCommitCacheAndSync($touchedProductIds, $lockedOrder->id, $lockedPayment->id);
+            $this->schedulePostCommitOrderStatusPush($lockedOrder->id);
 
             return true;
         });
@@ -285,11 +286,16 @@ class OrderService
                 }
             }
 
+            $didExpireOrder = false;
             if ($lockedOrder->status === OrderStatus::PendingPayment) {
                 $lockedOrder->update(['status' => OrderStatus::Expired]);
+                $didExpireOrder = true;
             }
 
             $this->schedulePostCommitCacheAndSync($touchedProductIds, $lockedOrder->id, $lockedPayment->id);
+            if ($didExpireOrder) {
+                $this->schedulePostCommitOrderStatusPush($lockedOrder->id);
+            }
 
             return true;
         });
@@ -417,7 +423,10 @@ class OrderService
                         }
                     }
 
-                    $order = Order::withCount('items')->find($orderId);
+                    $order = Order::with([
+                        'user:id,firebase_uid',
+                        'items:id,order_id,product_name,variant_label,quantity,price_cents,subtotal_cents',
+                    ])->withCount('items')->find($orderId);
                     if ($order) {
                         $firestore->syncOrder($order);
                     }
@@ -447,6 +456,22 @@ class OrderService
                         'order_id' => $orderId,
                     ]);
                 }
+            }
+        });
+    }
+
+    private function schedulePostCommitOrderStatusPush(int $orderId): void
+    {
+        DB::afterCommit(static function () use ($orderId): void {
+            try {
+                $order = Order::find($orderId);
+                if ($order) {
+                    app(FirebaseMessagingService::class)->sendOrderStatusNotification($order);
+                }
+            } catch (Throwable $e) {
+                Log::warning('Post-commit FCM order notification failed safely: '.$e->getMessage(), [
+                    'order_id' => $orderId,
+                ]);
             }
         });
     }

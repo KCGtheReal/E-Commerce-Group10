@@ -275,6 +275,10 @@ class FirebaseSyncTest extends TestCase
             $fields = $req->data()['fields'] ?? [];
 
             return isset($fields['number']['stringValue'])
+                && $fields['user_id']['integerValue'] === (string) $order->user_id
+                && array_key_exists('firebase_uid', $fields)
+                && array_key_exists('items', $fields)
+                && array_key_exists('created_at', $fields)
                 && $fields['province']['stringValue'] === 'Phnom Penh'
                 && $fields['total_cents']['integerValue'] === '120000'
                 && ! str_contains($body, 'secret-customer@reset.store')
@@ -283,7 +287,6 @@ class FirebaseSyncTest extends TestCase
                 && ! str_contains($body, 'Gate code 1234')
                 && ! array_key_exists('email', $fields)
                 && ! array_key_exists('phone', $fields)
-                && ! array_key_exists('user_id', $fields)
                 && ! array_key_exists('shipping_address', $fields)
                 && ! array_key_exists('billing_address', $fields);
         });

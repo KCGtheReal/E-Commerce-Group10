@@ -129,6 +129,12 @@
                         "type": "string",
                         "format": "email"
                     },
+                    "firebase_uid": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "phone": {
                         "type": [
                             "string",
@@ -1492,6 +1498,9 @@
                                     },
                                     "device_name": {
                                         "type": "string"
+                                    },
+                                    "firebase_id_token": {
+                                        "type": "string"
                                     }
                                 }
                             }
@@ -1551,6 +1560,73 @@
                                         "format": "email"
                                     },
                                     "password": {
+                                        "type": "string"
+                                    },
+                                    "device_name": {
+                                        "type": "string"
+                                    },
+                                    "firebase_id_token": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/firebase-login": {
+            "post": {
+                "tags": [
+                    "Authentication"
+                ],
+                "summary": "Authenticate via verified Firebase ID token, merge X-Cart-Token & issue Bearer token",
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/LocaleHeader"
+                    },
+                    {
+                        "$ref": "#/components/parameters/CurrencyHeader"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response"
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "CartToken": []
+                    },
+                    []
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "id_token"
+                                ],
+                                "properties": {
+                                    "id_token": {
+                                        "type": "string"
+                                    },
+                                    "name": {
+                                        "type": "string"
+                                    },
+                                    "phone": {
                                         "type": "string"
                                     },
                                     "device_name": {
@@ -2158,6 +2234,123 @@
                         "BearerAuth": []
                     }
                 ]
+            }
+        },
+        "/api/v1/account/fcm-token": {
+            "post": {
+                "tags": [
+                    "Customer Account"
+                ],
+                "summary": "Register or refresh Firebase Cloud Messaging device token",
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/LocaleHeader"
+                    },
+                    {
+                        "$ref": "#/components/parameters/CurrencyHeader"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response"
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "token"
+                                ],
+                                "properties": {
+                                    "token": {
+                                        "type": "string"
+                                    },
+                                    "platform": {
+                                        "type": "string",
+                                        "enum": [
+                                            "android",
+                                            "ios",
+                                            "web"
+                                        ]
+                                    },
+                                    "device_name": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "Customer Account"
+                ],
+                "summary": "Unregister Firebase Cloud Messaging device token",
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/LocaleHeader"
+                    },
+                    {
+                        "$ref": "#/components/parameters/CurrencyHeader"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response"
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiErrorResponse"
+                                }
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "token"
+                                ],
+                                "properties": {
+                                    "token": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         "/api/v1/pages/{slug}": {

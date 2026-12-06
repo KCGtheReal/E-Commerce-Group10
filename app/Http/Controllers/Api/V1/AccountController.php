@@ -10,6 +10,7 @@ use App\Http\Resources\Api\V1\OrderDetailResource;
 use App\Http\Resources\Api\V1\OrderSummaryResource;
 use App\Http\Resources\Api\V1\UserResource;
 use App\Models\Address;
+use App\Models\FcmToken;
 use App\Services\CartService;
 use App\Services\OrderAccessTokenService;
 use Illuminate\Http\JsonResponse;
@@ -158,6 +159,68 @@ class AccountController extends Controller
 
         return response()->json([
             'message' => 'Address deleted.',
+        ]);
+    }
+
+    public function registerFcmToken(Request $request): JsonResponse
+    {
+        if ($request->has('token')) {
+            $request->merge([
+                'token' => trim((string) $request->input('token')),
+            ]);
+        }
+
+        $validated = $request->validate([
+            'token' => ['required', 'string', 'max:512'],
+            'platform' => ['nullable', 'string', 'in:android,ios,web'],
+            'device_name' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        $deviceName = isset($validated['device_name']) && trim((string) $validated['device_name']) !== ''
+            ? trim((string) $validated['device_name'])
+            : null;
+
+        $fcmToken = FcmToken::updateOrCreate(
+            ['token' => $validated['token']],
+            [
+                'user_id' => $request->user()->id,
+                'platform' => (string) ($validated['platform'] ?? 'android'),
+                'device_name' => $deviceName,
+                'last_seen_at' => now(),
+            ]
+        );
+
+        return response()->json([
+            'message' => 'FCM token registered successfully.',
+            'fcm_token' => [
+                'id' => (int) $fcmToken->id,
+                'token' => (string) $fcmToken->token,
+                'platform' => (string) $fcmToken->platform,
+                'device_name' => $fcmToken->device_name,
+                'last_seen_at' => $fcmToken->last_seen_at?->toIso8601String(),
+            ],
+        ]);
+    }
+
+    public function removeFcmToken(Request $request): JsonResponse
+    {
+        if ($request->has('token')) {
+            $request->merge([
+                'token' => trim((string) $request->input('token')),
+            ]);
+        }
+
+        $validated = $request->validate([
+            'token' => ['required', 'string', 'max:512'],
+        ]);
+
+        $deleted = FcmToken::where('user_id', $request->user()->id)
+            ->where('token', $validated['token'])
+            ->delete();
+
+        return response()->json([
+            'message' => 'FCM token removed.',
+            'deleted' => $deleted > 0,
         ]);
     }
 

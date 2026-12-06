@@ -2,9 +2,11 @@
     import { initializeApp, getApps } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
     import {
         getAuth,
+        getRedirectResult,
         GoogleAuthProvider,
+        sendPasswordResetEmail,
         signInWithPopup,
-        sendPasswordResetEmail
+        signInWithRedirect
     } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
 
     const firebaseConfig = {
@@ -21,56 +23,186 @@
 
     const googleBtn = document.getElementById('google-signin-btn');
     const googleErr = document.getElementById('google-signin-error');
+    const REDIRECT_PENDING_KEY = 'reset_google_redirect_pending';
+
+    const authMessages = {
+        failed: @json(__('store.auth_google_signin_failed')),
+        redirecting: @json(__('store.auth_google_redirecting')),
+        popupBlocked: @json(__('store.auth_google_popup_blocked')),
+        unauthorizedDomain: @json(__('store.auth_google_unauthorized_domain')),
+        networkError: @json(__('store.auth_google_network_error')),
+    };
+
+    function createGoogleProvider() {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        return provider;
+    }
+
+    function showGoogleError(message) {
+        if (!googleErr) {
+            return;
+        }
+        googleErr.textContent = message;
+        googleErr.classList.remove('hidden');
+    }
+
+    function clearGoogleError() {
+        if (!googleErr) {
+            return;
+        }
+        googleErr.classList.add('hidden');
+        googleErr.textContent = '';
+    }
+
+    function formatGoogleAuthError(err) {
+        const code = err?.code || '';
+        const errorMap = {
+            'auth/popup-blocked': authMessages.popupBlocked,
+            'auth/operation-not-supported-in-this-environment': authMessages.popupBlocked,
+            'auth/unauthorized-domain': authMessages.unauthorizedDomain,
+            'auth/network-request-failed': authMessages.networkError,
+        };
+        if (errorMap[code]) {
+            return errorMap[code];
+        }
+        const rawMessage = String(err?.message || '');
+        if (rawMessage && !/firebase|auth\//i.test(rawMessage)) {
+            return rawMessage;
+        }
+        return authMessages.failed;
+    }
+
+    function setGoogleButtonBusy(busy, labelOverride = null) {
+        if (!googleBtn) {
+            return;
+        }
+        const defaultLabel = googleBtn.dataset.defaultLabel || authMessages.failed;
+        googleBtn.disabled = busy;
+        googleBtn.classList.toggle('opacity-70', busy);
+        googleBtn.classList.toggle('cursor-wait', busy);
+        const labelEl = googleBtn.querySelector('[data-google-label]');
+        if (labelEl) {
+            labelEl.textContent = busy && labelOverride ? labelOverride : defaultLabel;
+        }
+    }
+
+    function markRedirectPending() {
+        try {
+            window.sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+        } catch {
+            // Storage may be restricted in private webviews.
+        }
+    }
+
+    function consumeRedirectPending() {
+        try {
+            const pending = window.sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+            window.sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+            return pending;
+        } catch {
+            return false;
+        }
+    }
+
+    async function completeFirebaseSessionLogin(firebaseUser) {
+        const idToken = await firebaseUser.getIdToken();
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+
+        const res = await fetch(@json(route('auth.firebase-login')), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrfToken,
+            },
+            body: JSON.stringify({ id_token: idToken }),
+        });
+
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(payload.message || authMessages.failed);
+        }
+
+        window.location.assign(payload.redirect || '/');
+    }
+
+    async function startRedirectFallback(provider) {
+        markRedirectPending();
+        setGoogleButtonBusy(true, authMessages.redirecting);
+        await signInWithRedirect(firebaseAuth, provider);
+    }
 
     if (googleBtn) {
-        const defaultLabel = googleBtn.dataset.defaultLabel || googleBtn.innerText;
-        googleBtn.addEventListener('click', async () => {
-            if (googleErr) {
-                googleErr.classList.add('hidden');
-                googleErr.textContent = '';
-            }
-            googleBtn.disabled = true;
-            googleBtn.classList.add('opacity-70', 'cursor-wait');
+        let userInitiatedFlow = false;
+
+        // Warm up Firebase's active popup/redirect resolver on page load so clicks open popups immediately within user gesture.
+        if (typeof firebaseAuth?._popupRedirectResolver?._initialize === 'function') {
+            Promise.resolve(firebaseAuth._popupRedirectResolver._initialize(firebaseAuth)).catch(() => null);
+        }
+
+        window.addEventListener('pageshow', () => {
+            userInitiatedFlow = false;
+            setGoogleButtonBusy(false);
+        });
+
+        (async () => {
             try {
-                const provider = new GoogleAuthProvider();
-                provider.setCustomParameters({ prompt: 'select_account' });
-                const credential = await signInWithPopup(firebaseAuth, provider);
-                const idToken = await credential.user.getIdToken();
-                const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                const redirectCredential = await getRedirectResult(firebaseAuth);
+                const hadPendingRedirect = consumeRedirectPending();
 
-                const res = await fetch(@json(route('auth.firebase-login')), {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Accept': 'application/json',
-                        'X-CSRF-TOKEN': csrfToken,
-                    },
-                    body: JSON.stringify({ id_token: idToken }),
-                });
-
-                const payload = await res.json().catch(() => ({}));
-                if (!res.ok) {
-                    throw new Error(payload.message || @json(__('store.auth_google_signin_failed')));
+                if (redirectCredential?.user) {
+                    setGoogleButtonBusy(true, authMessages.redirecting);
+                    await completeFirebaseSessionLogin(redirectCredential.user);
+                    return;
                 }
 
-                window.location.assign(payload.redirect || '/');
+                if (hadPendingRedirect && !userInitiatedFlow) {
+                    showGoogleError(authMessages.popupBlocked);
+                }
+            } catch (err) {
+                consumeRedirectPending();
+                if (!userInitiatedFlow) {
+                    showGoogleError(formatGoogleAuthError(err));
+                }
+            } finally {
+                if (!userInitiatedFlow) {
+                    setGoogleButtonBusy(false);
+                }
+            }
+        })();
+
+        googleBtn.addEventListener('click', async () => {
+            userInitiatedFlow = true;
+            clearGoogleError();
+            setGoogleButtonBusy(true);
+            let navigatingToRedirect = false;
+
+            const provider = createGoogleProvider();
+            try {
+                const credential = await signInWithPopup(firebaseAuth, provider);
+                await completeFirebaseSessionLogin(credential.user);
             } catch (err) {
                 const code = err?.code || '';
                 if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
                     return;
                 }
-                if (googleErr) {
-                    googleErr.textContent = err?.message && !String(err.message).includes('firebase')
-                        ? err.message
-                        : @json(__('store.auth_google_signin_failed'));
-                    googleErr.classList.remove('hidden');
+                if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+                    try {
+                        navigatingToRedirect = true;
+                        await startRedirectFallback(provider);
+                        return;
+                    } catch (redirectErr) {
+                        navigatingToRedirect = false;
+                        consumeRedirectPending();
+                        showGoogleError(formatGoogleAuthError(redirectErr));
+                        return;
+                    }
                 }
+                showGoogleError(formatGoogleAuthError(err));
             } finally {
-                googleBtn.disabled = false;
-                googleBtn.classList.remove('opacity-70', 'cursor-wait');
-                const labelEl = googleBtn.querySelector('[data-google-label]');
-                if (labelEl) {
-                    labelEl.textContent = defaultLabel;
+                if (!navigatingToRedirect) {
+                    setGoogleButtonBusy(false);
                 }
             }
         });

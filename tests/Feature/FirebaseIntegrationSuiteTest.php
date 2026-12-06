@@ -777,11 +777,15 @@ class FirebaseIntegrationSuiteTest extends TestCase
         $this->get('/login')
             ->assertOk()
             ->assertSee('google-signin-btn', false)
+            ->assertSee('signInWithPopup', false)
+            ->assertSee('signInWithRedirect', false)
+            ->assertSee('getRedirectResult', false)
             ->assertSee('/forgot-password', false);
 
         $this->get('/register')
             ->assertOk()
-            ->assertSee('google-signin-btn', false);
+            ->assertSee('google-signin-btn', false)
+            ->assertSee('signInWithRedirect', false);
 
         $this->get('/forgot-password')
             ->assertOk()

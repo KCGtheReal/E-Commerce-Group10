@@ -4,6 +4,7 @@
     "type": "module",
     "scripts": {
         "build": "vite build && node -e \"const fs=require('fs'); const manifest=JSON.parse(fs.readFileSync('public/build/manifest.json','utf8')); const jsFile='public/build/'+manifest['resources/js/app.js'].file; const cssFile='public/build/'+manifest['resources/css/app.css'].file; fs.copyFileSync(jsFile, 'public/build/assets/app.js'); fs.copyFileSync(jsFile, 'public/build/assets/app2.js'); fs.copyFileSync(jsFile, 'public/build/assets/app-DWaNaoDF.js'); fs.copyFileSync(cssFile, 'public/build/assets/app.css'); fs.copyFileSync(cssFile, 'public/build/assets/app-WedBujDH.css'); fs.copyFileSync(cssFile, 'public/build/assets/app-I7Og5fUf.css');\"",
+        "vercel-build": "node -e \"const fs=require('fs'); if(!fs.existsSync('public/build/manifest.json')){throw new Error('Missing committed public/build/manifest.json')}\"",
         "dev": "vite"
     },
     "devDependencies": {

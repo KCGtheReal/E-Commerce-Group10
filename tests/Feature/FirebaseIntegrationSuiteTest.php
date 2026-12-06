@@ -771,4 +771,55 @@ class FirebaseIntegrationSuiteTest extends TestCase
                 && ($msg['data']['tracking_number'] ?? null) === 'VB555444KH';
         });
     }
+
+    public function test_web_google_firebase_login_authenticates_customer_and_renders_google_and_forgot_password_views(): void
+    {
+        $this->get('/login')
+            ->assertOk()
+            ->assertSee('google-signin-btn', false)
+            ->assertSee('/forgot-password', false);
+
+        $this->get('/register')
+            ->assertOk()
+            ->assertSee('google-signin-btn', false);
+
+        $this->get('/forgot-password')
+            ->assertOk()
+            ->assertSee('forgot-password-form', false);
+
+        Cache::flush();
+        $crypto = $this->generateRsaKeypairAndCertificate();
+
+        Http::fake([
+            FirebaseAuthTokenVerifier::CERTS_URL => Http::response([
+                'kid-primary' => $crypto['cert_pem'],
+            ], 200),
+        ]);
+
+        config(['firebase.project_id' => 'reset-store-demo']);
+
+        $validToken = $this->signFirebaseIdToken($crypto['private_key'], 'reset-store-demo', [
+            'sub' => 'fb-web-google-uid-1',
+            'email' => 'google.web@reset.store',
+            'name' => 'Vanna Sok',
+            'email_verified' => true,
+        ]);
+
+        $this->postJson('/auth/firebase-login', [
+            'id_token' => $validToken,
+        ])->assertOk()
+            ->assertJsonStructure(['redirect']);
+
+        $this->assertAuthenticated('web');
+        $this->assertDatabaseHas('users', [
+            'email' => 'google.web@reset.store',
+            'firebase_uid' => 'fb-web-google-uid-1',
+        ]);
+
+        // Ensure invalid tokens fail with 401
+        auth('web')->logout();
+        $this->postJson('/auth/firebase-login', [
+            'id_token' => 'not.a.valid.jwt',
+        ])->assertUnauthorized();
+    }
 }

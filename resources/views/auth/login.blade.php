@@ -68,6 +68,9 @@
         </div>
     </form>
 
+    @include('auth.partials.google-signin-button')
+    @include('auth.partials.firebase-auth-scripts')
+
     <!-- Switch to Register -->
     <div class="border-t border-black/10 mt-6 pt-6 text-center text-xs text-brand-black/70">
         <span>@lang('store.auth_dont_have_account')</span>

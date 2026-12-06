@@ -15,7 +15,7 @@
     <!-- Session Status -->
     <x-auth-session-status class="mb-4" :status="session('status')" />
 
-    <form method="POST" action="{{ route('password.email') }}" class="space-y-4">
+    <form id="forgot-password-form" method="POST" action="{{ route('password.email') }}" class="space-y-4">
         @csrf
 
         <!-- Email Address -->
@@ -27,10 +27,12 @@
 
         <div class="pt-2">
             <x-primary-button class="w-full">
-                Email Password Reset Link →
+                @lang('store.auth_send_reset_link') →
             </x-primary-button>
         </div>
     </form>
+
+    @include('auth.partials.firebase-auth-scripts')
 
     <div class="border-t border-black/10 mt-6 pt-6 text-center text-xs text-brand-black/70">
         <a href="{{ route('login') }}" class="font-bold underline uppercase hover:text-brand-accent transition">

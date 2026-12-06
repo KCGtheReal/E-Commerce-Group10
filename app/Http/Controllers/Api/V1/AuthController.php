@@ -12,12 +12,12 @@ use App\Models\ApiToken;
 use App\Models\User;
 use App\Services\CartService;
 use App\Services\Firebase\FirebaseAuthTokenVerifier;
+use App\Services\Firebase\FirebaseCustomerResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rules;
 use Throwable;
 
@@ -25,7 +25,8 @@ class AuthController extends Controller
 {
     public function __construct(
         private readonly CartService $cartService,
-        private readonly FirebaseAuthTokenVerifier $firebaseTokenVerifier
+        private readonly FirebaseAuthTokenVerifier $firebaseTokenVerifier,
+        private readonly FirebaseCustomerResolver $firebaseCustomerResolver
     ) {}
 
     public function register(Request $request): JsonResponse
@@ -179,73 +180,29 @@ class AuthController extends Controller
 
         RateLimiter::clear($throttleKey);
 
-        $firebaseUid = (string) $claims['uid'];
-        $tokenEmail = isset($claims['email']) && is_string($claims['email']) && $claims['email'] !== ''
-            ? strtolower(trim($claims['email']))
-            : null;
-        $emailVerified = (bool) ($claims['email_verified'] ?? false);
-        $requestedName = isset($validated['name']) ? trim((string) $validated['name']) : '';
-        $tokenName = isset($claims['name']) && is_string($claims['name']) ? trim($claims['name']) : '';
-        $requestedPhone = isset($validated['phone']) ? trim((string) $validated['phone']) : '';
-        $tokenPhone = isset($claims['phone_number']) && is_string($claims['phone_number']) ? trim($claims['phone_number']) : '';
-        $resolvedPhone = $requestedPhone !== '' ? $requestedPhone : ($tokenPhone !== '' ? $tokenPhone : null);
+        $resolved = $this->firebaseCustomerResolver->resolveFromClaims(
+            $claims,
+            isset($validated['name']) ? (string) $validated['name'] : null,
+            isset($validated['phone']) ? (string) $validated['phone'] : null
+        );
 
-        $user = User::where('firebase_uid', $firebaseUid)->first();
-
-        if (! $user && $tokenEmail !== null) {
-            $existingUser = User::where('email', $tokenEmail)->first();
-
-            if ($existingUser) {
-                $isAdminOrStaff = in_array($existingUser->role, [UserRole::Admin, UserRole::Staff], true)
-                    || in_array($existingUser->role?->value, ['admin', 'staff'], true);
-
-                if ($isAdminOrStaff) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Admin and staff accounts cannot auto-link via Firebase login.',
-                        'code' => 'FORBIDDEN',
-                    ], 403);
-                }
-
-                if ($existingUser->firebase_uid !== null && $existingUser->firebase_uid !== $firebaseUid) {
-                    return $this->invalidFirebaseTokenResponse('This email is already linked to a different Firebase account.');
-                }
-
-                $existingUser->firebase_uid = $firebaseUid;
-                if ($emailVerified && $existingUser->email_verified_at === null) {
-                    $existingUser->email_verified_at = now();
-                }
-                if (($existingUser->phone === null || trim((string) $existingUser->phone) === '') && $resolvedPhone !== null) {
-                    $existingUser->phone = $resolvedPhone;
-                }
-                $existingUser->save();
-                $user = $existingUser->fresh() ?? $existingUser;
+        if (! isset($resolved['user'])) {
+            if (($resolved['error_code'] ?? '') === 'INVALID_FIREBASE_TOKEN') {
+                return $this->invalidFirebaseTokenResponse(
+                    (string) ($resolved['error_message'] ?? 'Invalid or expired Firebase authentication token.')
+                );
             }
-        }
 
-        if (! $user) {
-            $safeUid = strtolower(preg_replace('/[^a-zA-Z0-9._-]/', '', $firebaseUid) ?: 'user');
-            $resolvedEmail = $tokenEmail ?? "{$safeUid}@firebase.reset.local";
-            $resolvedName = $requestedName !== '' ? $requestedName : ($tokenName !== '' ? $tokenName : 'RESET Customer');
-
-            $user = User::create([
-                'name' => $resolvedName,
-                'email' => $resolvedEmail,
-                'firebase_uid' => $firebaseUid,
-                'phone' => $resolvedPhone,
-                'password' => Hash::make(Str::random(32)),
-                'role' => UserRole::Customer,
-            ]);
-
-            if ($emailVerified) {
-                $user->forceFill(['email_verified_at' => now()])->save();
-                $user = $user->fresh() ?? $user;
-            }
+            return response()->json([
+                'success' => false,
+                'message' => $resolved['error_message'] ?? 'Authentication failed.',
+                'code' => $resolved['error_code'] ?? 'AUTH_FAILED',
+            ], $resolved['error_status'] ?? 403);
         }
 
         return $this->issueAuthResponse(
             $request,
-            $user,
+            $resolved['user'],
             isset($validated['device_name']) ? (string) $validated['device_name'] : null
         );
     }

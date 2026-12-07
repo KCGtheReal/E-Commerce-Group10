@@ -273,20 +273,35 @@ if ($isCloudDatabase) {
     }
     $pgParts = reset_extract_postgres_connection_parts($rawDbHost);
     if ($pgParts !== []) {
-        putenv('DB_HOST='.$pgParts['host']);
-        $_ENV['DB_HOST'] = $pgParts['host'];
-        $_SERVER['DB_HOST'] = $pgParts['host'];
-        if (! empty($pgParts['port'])) {
-            $setDefaultEnv('DB_PORT', $pgParts['port']);
+        $setEnv = static function (string $key, string $value): void {
+            putenv("{$key}={$value}");
+            $_ENV[$key] = $value;
+            $_SERVER[$key] = $value;
+        };
+        $getEnvVal = static function (string $key): string {
+            $v = getenv($key);
+            if (is_string($v) && trim($v) !== '') {
+                return trim($v);
+            }
+
+            return trim((string) ($_ENV[$key] ?? $_SERVER[$key] ?? ''));
+        };
+
+        $setEnv('DB_HOST', $pgParts['host']);
+        if (! empty($pgParts['port']) && in_array($getEnvVal('DB_PORT'), ['', '5432', '3306'], true)) {
+            $setEnv('DB_PORT', $pgParts['port']);
         }
         if (! empty($pgParts['database'])) {
             $setDefaultEnv('DB_DATABASE', $pgParts['database']);
         }
-        if (! empty($pgParts['username'])) {
-            $setDefaultEnv('DB_USERNAME', $pgParts['username']);
+        if (! empty($pgParts['username']) && ! str_contains($getEnvVal('DB_USERNAME'), '.')) {
+            $setEnv('DB_USERNAME', $pgParts['username']);
         }
         if (! empty($pgParts['password'])) {
-            $setDefaultEnv('DB_PASSWORD', $pgParts['password']);
+            $curPass = $getEnvVal('DB_PASSWORD');
+            if ($curPass === '' || str_contains($curPass, '%')) {
+                $setEnv('DB_PASSWORD', $pgParts['password']);
+            }
         }
     }
 

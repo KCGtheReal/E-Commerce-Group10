@@ -13,6 +13,7 @@ use App\Models\ProductVariant;
 use App\Services\BakongService;
 use App\Services\OrderService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use KHQR\BakongKHQR;
 use Tests\TestCase;
 
@@ -341,5 +342,100 @@ class BakongPaymentTest extends TestCase
 
         $this->assertEquals(PaymentStatus::Paid, $payment->status);
         $this->assertEquals(OrderStatus::Paid, $order->status);
+    }
+
+    public function test_luyriel_driver_confirms_settled_payment_matching_account_amount_and_currency(): void
+    {
+        config([
+            'bakong.driver' => 'luyriel',
+            'bakong.gateway_url' => 'https://lorndavid.online',
+            'bakong.mock' => false,
+            'bakong.token' => '',
+        ]);
+
+        $order = Order::factory()->create([
+            'status' => OrderStatus::PendingPayment,
+            'currency' => 'KHR',
+            'total_charged_currency_amount' => 12000,
+        ]);
+        $payment = Payment::factory()->create([
+            'order_id' => $order->id,
+            'status' => PaymentStatus::Pending,
+            'account_id' => 'rathana_kongchhun@bkrt',
+            'md5' => '8baa13ecb056062f2d0b99a7f6c2d692',
+            'amount' => 12000.00,
+            'currency' => 'KHR',
+            'expires_at' => now()->addMinutes(5),
+        ]);
+
+        Http::fake([
+            'https://lorndavid.online/api/v1/check/8baa13ecb056062f2d0b99a7f6c2d692' => Http::response([
+                'responseCode' => 0,
+                'responseMessage' => 'Success',
+                'md5' => '8baa13ecb056062f2d0b99a7f6c2d692',
+                'data' => [
+                    'hash' => 'tx-hash-001',
+                    'fromAccountId' => 'buyer@abaa',
+                    'toAccountId' => 'rathana_kongchhun@bkrt',
+                    'amount' => 12000,
+                    'currency' => '116',
+                ],
+            ], 200),
+        ]);
+
+        $result = app(BakongService::class)->checkTransaction($payment);
+
+        $this->assertTrue($result['paid']);
+        $this->assertNull($result['error']);
+    }
+
+    public function test_luyriel_driver_rejects_mismatched_recipient_or_amount_and_survives_gateway_errors(): void
+    {
+        config([
+            'bakong.driver' => 'luyriel',
+            'bakong.gateway_url' => 'https://lorndavid.online',
+            'bakong.mock' => false,
+        ]);
+
+        $order = Order::factory()->create(['status' => OrderStatus::PendingPayment]);
+        $payment = Payment::factory()->create([
+            'order_id' => $order->id,
+            'status' => PaymentStatus::Pending,
+            'account_id' => 'rathana_kongchhun@bkrt',
+            'md5' => '64d90d508b450857cacee132345e6c65',
+            'amount' => 10000.00,
+            'currency' => 'KHR',
+            'expires_at' => now()->addMinutes(5),
+        ]);
+
+        Http::fake([
+            'https://lorndavid.online/api/v1/check/64d90d508b450857cacee132345e6c65' => Http::sequence()
+                ->push([
+                    'responseCode' => 0,
+                    'responseMessage' => 'Success',
+                    'md5' => '64d90d508b450857cacee132345e6c65',
+                    'data' => [
+                        'toAccountId' => 'attacker@abaa',
+                        'amount' => 10000,
+                        'currency' => 'KHR',
+                    ],
+                ], 200)
+                ->push(['responseCode' => 1, 'responseMessage' => 'Transaction not found'], 200)
+                ->push('Gateway Error', 503),
+        ]);
+
+        $service = app(BakongService::class);
+
+        $wrongRecipient = $service->checkTransaction($payment);
+        $this->assertFalse($wrongRecipient['paid']);
+        $this->assertSame('Payment recipient account mismatch', $wrongRecipient['error']);
+
+        $pending = $service->checkTransaction($payment);
+        $this->assertFalse($pending['paid']);
+        $this->assertSame('Transaction not found', $pending['error']);
+
+        $gatewayDown = $service->checkTransaction($payment);
+        $this->assertFalse($gatewayDown['paid']);
+        $this->assertSame('Bakong gateway HTTP 503', $gatewayDown['error']);
     }
 }

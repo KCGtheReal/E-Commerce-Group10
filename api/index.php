@@ -115,7 +115,7 @@ if (! function_exists('reset_resolve_backend_candidates')) {
      * @param  array<int, string>  $discoveredUrls
      * @return array<int, string>
      */
-    function reset_resolve_backend_candidates(?string $envBackendUrl, array $discoveredUrls, int $offlineTtlSeconds = 10): array
+    function reset_resolve_backend_candidates(?string $envBackendUrl, array $discoveredUrls, int $offlineTtlSeconds = 10, ?string $excludedHost = null): array
     {
         $all = [];
         $envNormalized = reset_normalize_origin_url($envBackendUrl);
@@ -129,8 +129,13 @@ if (! function_exists('reset_resolve_backend_candidates')) {
             }
         }
 
+        $excludedLower = $excludedHost !== null ? strtolower(trim($excludedHost)) : '';
         $active = [];
         foreach ($all as $origin) {
+            $originHost = strtolower((string) (parse_url($origin, PHP_URL_HOST) ?? ''));
+            if ($excludedLower !== '' && $originHost === $excludedLower) {
+                continue;
+            }
             $marker = '/tmp/pc_tunnel_offline_'.sha1($origin);
             if (file_exists($marker) && (time() - (int) @filemtime($marker)) < $offlineTtlSeconds) {
                 continue;
@@ -206,6 +211,12 @@ $uri = $_SERVER['REQUEST_URI'] ?? '/';
 $publicHost = (string) ($_SERVER['HTTP_HOST'] ?? 'e-commerce-clothing-gray.vercel.app');
 $publicOrigin = 'https://'.$publicHost;
 
+$dbConnection = getenv('DB_CONNECTION');
+if (! is_string($dbConnection) || trim($dbConnection) === '') {
+    $dbConnection = $_ENV['DB_CONNECTION'] ?? $_SERVER['DB_CONNECTION'] ?? '';
+}
+$isCloudDatabase = in_array(strtolower(trim((string) $dbConnection)), ['pgsql', 'mysql', 'mariadb'], true);
+
 $envBackendUrl = getenv('BACKEND_PC_URL');
 if (! is_string($envBackendUrl) || trim($envBackendUrl) === '') {
     $envBackendUrl = $_ENV['BACKEND_PC_URL'] ?? $_SERVER['BACKEND_PC_URL'] ?? null;
@@ -213,10 +224,13 @@ if (! is_string($envBackendUrl) || trim($envBackendUrl) === '') {
 $envNormalized = reset_normalize_origin_url(is_string($envBackendUrl) ? $envBackendUrl : null);
 
 $hasCurl = extension_loaded('curl');
-$discovered = reset_discover_firestore_tunnels();
-$candidates = reset_resolve_backend_candidates($envNormalized, $discovered);
+$discovered = $isCloudDatabase ? [] : reset_discover_firestore_tunnels();
+$candidates = $isCloudDatabase ? [] : reset_resolve_backend_candidates($envNormalized, $discovered, 10, $publicHost);
 
-if ($candidates !== [] && $hasCurl) {
+if ($isCloudDatabase) {
+    header('Cross-Origin-Opener-Policy: same-origin-allow-popups', true);
+    header('X-Reset-Gateway: cloud-direct', true);
+} elseif ($candidates !== [] && $hasCurl) {
     $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
     $body = null;
     if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
@@ -356,7 +370,7 @@ foreach ($dirs as $dir) {
 $dbSource = dirname(__DIR__).'/database/database.sqlite';
 $dbTarget = '/tmp/database.sqlite';
 
-if (! file_exists($dbTarget)) {
+if (! $isCloudDatabase && ! file_exists($dbTarget)) {
     if (file_exists($dbSource)) {
         @copy($dbSource, $dbTarget);
     } else {
@@ -365,7 +379,7 @@ if (! file_exists($dbTarget)) {
 }
 
 $schemaMarker = '/tmp/.reset_firebase_schema_v1';
-if (! file_exists($schemaMarker) && file_exists($dbTarget) && class_exists(PDO::class)) {
+if (! $isCloudDatabase && ! file_exists($schemaMarker) && file_exists($dbTarget) && class_exists(PDO::class)) {
     try {
         $pdo = new PDO('sqlite:'.$dbTarget);
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);

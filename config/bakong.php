@@ -14,6 +14,12 @@ return [
     |
     */
 
+    'driver' => env('BAKONG_DRIVER', 'nbc'),
+
+    'gateway_url' => rtrim((string) env('BAKONG_GATEWAY_URL', 'https://lorndavid.online'), '/'),
+
+    'gateway_timeout' => (int) env('BAKONG_GATEWAY_TIMEOUT', 10),
+
     'token' => env('BAKONG_TOKEN', ''),
 
     'account_id' => env('BAKONG_ACCOUNT_ID', 'reset_store@devb'),

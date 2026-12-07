@@ -79,7 +79,14 @@ class VercelGatewayProxyTest extends TestCase
 
         $candidates = reset_resolve_backend_candidates(
             null,
-            ['https://one.trycloudflare.com/', 'https://reset-store-cambodia.loca.lt', 'https://one.trycloudflare.com']
+            [
+                'https://e-commerce-clothing-gray.vercel.app',
+                'https://one.trycloudflare.com/',
+                'https://reset-store-cambodia.loca.lt',
+                'https://one.trycloudflare.com',
+            ],
+            10,
+            'e-commerce-clothing-gray.vercel.app'
         );
         $this->assertSame(['https://one.trycloudflare.com', 'https://reset-store-cambodia.loca.lt'], $candidates);
     }

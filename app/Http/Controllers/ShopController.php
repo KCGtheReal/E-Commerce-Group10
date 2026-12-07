@@ -31,31 +31,31 @@ class ShopController extends Controller
             $query->where(function ($q) use ($terms) {
                 foreach ($terms as $term) {
                     $q->where(function ($sub) use ($term) {
-                        $sub->where('name', 'like', "%{$term}%")
-                            ->orWhere('name_km', 'like', "%{$term}%")
-                            ->orWhere('tagline', 'like', "%{$term}%")
-                            ->orWhere('tagline_km', 'like', "%{$term}%")
-                            ->orWhere('description', 'like', "%{$term}%")
-                            ->orWhere('sku_prefix', 'like', "%{$term}%")
+                        $sub->whereLike('name', "%{$term}%", caseSensitive: false)
+                            ->orWhereLike('name_km', "%{$term}%", caseSensitive: false)
+                            ->orWhereLike('tagline', "%{$term}%", caseSensitive: false)
+                            ->orWhereLike('tagline_km', "%{$term}%", caseSensitive: false)
+                            ->orWhereLike('description', "%{$term}%", caseSensitive: false)
+                            ->orWhereLike('sku_prefix', "%{$term}%", caseSensitive: false)
                             ->orWhereHas('category', function ($cq) use ($term) {
-                                $cq->where('name', 'like', "%{$term}%")
-                                    ->orWhere('name_km', 'like', "%{$term}%")
-                                    ->orWhere('slug', 'like', "%{$term}%");
+                                $cq->whereLike('name', "%{$term}%", caseSensitive: false)
+                                    ->orWhereLike('name_km', "%{$term}%", caseSensitive: false)
+                                    ->orWhereLike('slug', "%{$term}%", caseSensitive: false);
                             })
                             ->orWhereHas('variants', function ($vq) use ($term) {
-                                $vq->where('color', 'like', "%{$term}%")
-                                    ->orWhere('sku', 'like', "%{$term}%")
-                                    ->orWhere('size', 'like', "%{$term}%");
+                                $vq->whereLike('color', "%{$term}%", caseSensitive: false)
+                                    ->orWhereLike('sku', "%{$term}%", caseSensitive: false)
+                                    ->orWhereLike('size', "%{$term}%", caseSensitive: false);
                             });
                     });
                 }
             });
 
-            // Prioritize matches that start with or contain query
-            $query->orderByRaw('CASE 
-                WHEN name LIKE ? THEN 1 
-                WHEN name LIKE ? THEN 2 
-                ELSE 3 
+            // Prioritize matches that start with or contain query (DB-agnostic case-insensitive)
+            $query->orderByRaw('CASE
+                WHEN LOWER(name) LIKE LOWER(?) THEN 1
+                WHEN LOWER(name) LIKE LOWER(?) THEN 2
+                ELSE 3
             END', ["{$search}%", "%{$search}%"]);
         }
 
@@ -267,31 +267,31 @@ class ShopController extends Controller
         $productQuery->where(function ($q) use ($terms) {
             foreach ($terms as $term) {
                 $q->where(function ($sub) use ($term) {
-                    $sub->where('name', 'like', "%{$term}%")
-                        ->orWhere('name_km', 'like', "%{$term}%")
-                        ->orWhere('tagline', 'like', "%{$term}%")
-                        ->orWhere('tagline_km', 'like', "%{$term}%")
-                        ->orWhere('description', 'like', "%{$term}%")
-                        ->orWhere('sku_prefix', 'like', "%{$term}%")
+                    $sub->whereLike('name', "%{$term}%", caseSensitive: false)
+                        ->orWhereLike('name_km', "%{$term}%", caseSensitive: false)
+                        ->orWhereLike('tagline', "%{$term}%", caseSensitive: false)
+                        ->orWhereLike('tagline_km', "%{$term}%", caseSensitive: false)
+                        ->orWhereLike('description', "%{$term}%", caseSensitive: false)
+                        ->orWhereLike('sku_prefix', "%{$term}%", caseSensitive: false)
                         ->orWhereHas('category', function ($cq) use ($term) {
-                            $cq->where('name', 'like', "%{$term}%")
-                                ->orWhere('name_km', 'like', "%{$term}%")
-                                ->orWhere('slug', 'like', "%{$term}%");
+                            $cq->whereLike('name', "%{$term}%", caseSensitive: false)
+                                ->orWhereLike('name_km', "%{$term}%", caseSensitive: false)
+                                ->orWhereLike('slug', "%{$term}%", caseSensitive: false);
                         })
                         ->orWhereHas('variants', function ($vq) use ($term) {
-                            $vq->where('color', 'like', "%{$term}%")
-                                ->orWhere('sku', 'like', "%{$term}%")
-                                ->orWhere('size', 'like', "%{$term}%");
+                            $vq->whereLike('color', "%{$term}%", caseSensitive: false)
+                                ->orWhereLike('sku', "%{$term}%", caseSensitive: false)
+                                ->orWhereLike('size', "%{$term}%", caseSensitive: false);
                         });
                 });
             }
         });
 
-        // Relevance ordering
-        $productQuery->orderByRaw('CASE 
-            WHEN name LIKE ? THEN 1 
-            WHEN name LIKE ? THEN 2 
-            ELSE 3 
+        // Relevance ordering (DB-agnostic case-insensitive)
+        $productQuery->orderByRaw('CASE
+            WHEN LOWER(name) LIKE LOWER(?) THEN 1
+            WHEN LOWER(name) LIKE LOWER(?) THEN 2
+            ELSE 3
         END', ["{$search}%", "%{$search}%"]);
 
         $totalMatches = (clone $productQuery)->count();
@@ -299,9 +299,9 @@ class ShopController extends Controller
 
         $matchingCategories = Category::where('is_active', true)
             ->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('name_km', 'like', "%{$search}%")
-                    ->orWhere('slug', 'like', "%{$search}%");
+                $q->whereLike('name', "%{$search}%", caseSensitive: false)
+                    ->orWhereLike('name_km', "%{$search}%", caseSensitive: false)
+                    ->orWhereLike('slug', "%{$search}%", caseSensitive: false);
             })
             ->take(3)
             ->get()

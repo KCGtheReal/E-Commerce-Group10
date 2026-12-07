@@ -8,6 +8,7 @@ use App\Enums\PaymentStatus;
 use App\Models\Order;
 use App\Models\Payment;
 use Exception;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use KHQR\BakongKHQR;
 use KHQR\Helpers\KHQRData;
@@ -16,6 +17,12 @@ use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class BakongService
 {
+    private string $driver;
+
+    private string $gatewayUrl;
+
+    private int $gatewayTimeout;
+
     private string $token;
 
     private string $accountId;
@@ -34,6 +41,9 @@ class BakongService
 
     public function __construct()
     {
+        $this->driver = strtolower(trim((string) config('bakong.driver', 'nbc')));
+        $this->gatewayUrl = rtrim((string) config('bakong.gateway_url', 'https://lorndavid.online'), '/');
+        $this->gatewayTimeout = max(2, (int) config('bakong.gateway_timeout', 10));
         $this->token = (string) config('bakong.token', '');
         $this->accountId = (string) config('bakong.account_id', 'reset_store@devb');
         $this->merchantName = (string) config('bakong.merchant_name', 'RESET Store');
@@ -133,7 +143,85 @@ class BakongService
             return $this->handleMockCheck($payment);
         }
 
-        // 2. Production / Real NBC API Call
+        // 2. External Bakong Gateway Driver (e.g. LuyRiel / self-hosted bakong-khqr)
+        if ($this->driver === 'luyriel') {
+            return $this->checkViaLuyriel($payment);
+        }
+
+        // 3. Direct NBC API Call (requires Cambodia / whitelisted IP)
+        return $this->checkViaNbc($payment);
+    }
+
+    /**
+     * Query settlement via LuyRiel / self-hosted Bakong KHQR gateway.
+     *
+     * @return array{paid: bool, data: ?array, error: ?string}
+     */
+    private function checkViaLuyriel(Payment $payment): array
+    {
+        if ($this->gatewayUrl === '') {
+            return [
+                'paid' => false,
+                'data' => null,
+                'error' => 'Bakong gateway URL not configured',
+            ];
+        }
+
+        try {
+            $endpoint = $this->gatewayUrl.'/api/v1/check/'.urlencode($payment->md5);
+            $httpResponse = Http::acceptJson()
+                ->timeout($this->gatewayTimeout)
+                ->get($endpoint);
+
+            if (! $httpResponse->successful()) {
+                Log::warning('LuyRiel Bakong gateway non-2xx response', [
+                    'md5' => $payment->md5,
+                    'status' => $httpResponse->status(),
+                ]);
+
+                return [
+                    'paid' => false,
+                    'data' => null,
+                    'error' => 'Bakong gateway HTTP '.$httpResponse->status(),
+                ];
+            }
+
+            $response = $httpResponse->json();
+            if (! is_array($response)) {
+                return [
+                    'paid' => false,
+                    'data' => null,
+                    'error' => 'Invalid JSON from Bakong gateway',
+                ];
+            }
+
+            Log::info('LuyRiel checkTransaction response', [
+                'md5' => $payment->md5,
+                'responseCode' => $response['responseCode'] ?? null,
+            ]);
+
+            return $this->verifySettledPayload($payment, $response);
+        } catch (Exception $e) {
+            // Keep pending on timeout or gateway downtime; NEVER mark failed on connection error
+            Log::error('LuyRiel checkTransaction error: '.$e->getMessage(), [
+                'md5' => $payment->md5,
+            ]);
+
+            return [
+                'paid' => false,
+                'data' => null,
+                'error' => 'Bakong gateway unreachable: '.$e->getMessage(),
+            ];
+        }
+    }
+
+    /**
+     * Query settlement directly against the NBC Bakong API.
+     *
+     * @return array{paid: bool, data: ?array, error: ?string}
+     */
+    private function checkViaNbc(Payment $payment): array
+    {
         try {
             if (empty($this->token)) {
                 return [
@@ -151,50 +239,7 @@ class BakongService
                 'response' => $response,
             ]);
 
-            // Treat as paid ONLY when responseCode === 0 and amount/currency match
-            if (isset($response['responseCode']) && (int) $response['responseCode'] === 0) {
-                $txData = $response['data'] ?? [];
-                $txAmount = (float) ($txData['amount'] ?? 0);
-                $txCurrency = strtoupper((string) ($txData['currency'] ?? ''));
-
-                // Normalize ISO numeric currency codes from acquiring banks (840 = USD, 116 = KHR)
-                if ($txCurrency === '840') {
-                    $txCurrency = 'USD';
-                } elseif ($txCurrency === '116') {
-                    $txCurrency = 'KHR';
-                }
-
-                // Verify exact amount and currency match
-                $expectedAmount = (float) $payment->amount;
-                $expectedCurrency = strtoupper($payment->currency);
-
-                if (abs($txAmount - $expectedAmount) < 0.01 && $txCurrency === $expectedCurrency) {
-                    return [
-                        'paid' => true,
-                        'data' => $response,
-                        'error' => null,
-                    ];
-                }
-
-                Log::warning('Bakong payment mismatch', [
-                    'expected_amount' => $expectedAmount,
-                    'actual_amount' => $txAmount,
-                    'expected_currency' => $expectedCurrency,
-                    'actual_currency' => $txCurrency,
-                ]);
-
-                return [
-                    'paid' => false,
-                    'data' => $response,
-                    'error' => 'Payment amount or currency mismatch',
-                ];
-            }
-
-            return [
-                'paid' => false,
-                'data' => $response,
-                'error' => $response['responseMessage'] ?? 'Payment pending',
-            ];
+            return $this->verifySettledPayload($payment, is_array($response) ? $response : []);
         } catch (Exception $e) {
             // Keep pending on timeout or API downtime; NEVER mark failed on connection error
             Log::error('Bakong checkTransaction error: '.$e->getMessage(), [
@@ -207,6 +252,89 @@ class BakongService
                 'error' => 'Bakong API unreachable: '.$e->getMessage(),
             ];
         }
+    }
+
+    /**
+     * Verify normalized settlement payload against expected recipient, amount, currency, and MD5.
+     *
+     * @param  array<string, mixed>  $response
+     * @return array{paid: bool, data: ?array, error: ?string}
+     */
+    private function verifySettledPayload(Payment $payment, array $response): array
+    {
+        if (! isset($response['responseCode']) || (int) $response['responseCode'] !== 0) {
+            return [
+                'paid' => false,
+                'data' => $response,
+                'error' => is_string($response['responseMessage'] ?? null)
+                    ? $response['responseMessage']
+                    : 'Payment pending',
+            ];
+        }
+
+        $reportedMd5 = strtolower(trim((string) ($response['md5'] ?? '')));
+        if ($reportedMd5 !== '' && $reportedMd5 !== strtolower($payment->md5)) {
+            Log::warning('Bakong payment MD5 mismatch', [
+                'expected_md5' => $payment->md5,
+                'actual_md5' => $reportedMd5,
+            ]);
+
+            return [
+                'paid' => false,
+                'data' => $response,
+                'error' => 'Payment MD5 mismatch',
+            ];
+        }
+
+        $txData = is_array($response['data'] ?? null) ? $response['data'] : [];
+        $txToAccount = strtolower(trim((string) ($txData['toAccountId'] ?? '')));
+        $expectedAccount = strtolower(trim((string) $payment->account_id));
+        if ($txToAccount !== '' && $expectedAccount !== '' && $txToAccount !== $expectedAccount) {
+            Log::warning('Bakong recipient account mismatch', [
+                'expected_account' => $expectedAccount,
+                'actual_account' => $txToAccount,
+            ]);
+
+            return [
+                'paid' => false,
+                'data' => $response,
+                'error' => 'Payment recipient account mismatch',
+            ];
+        }
+
+        $txAmount = (float) ($txData['amount'] ?? 0);
+        $txCurrency = strtoupper((string) ($txData['currency'] ?? ''));
+
+        // Normalize ISO numeric currency codes from acquiring banks (840 = USD, 116 = KHR)
+        if ($txCurrency === '840') {
+            $txCurrency = 'USD';
+        } elseif ($txCurrency === '116') {
+            $txCurrency = 'KHR';
+        }
+
+        $expectedAmount = (float) $payment->amount;
+        $expectedCurrency = strtoupper($payment->currency);
+
+        if (abs($txAmount - $expectedAmount) < 0.01 && $txCurrency === $expectedCurrency) {
+            return [
+                'paid' => true,
+                'data' => $response,
+                'error' => null,
+            ];
+        }
+
+        Log::warning('Bakong payment mismatch', [
+            'expected_amount' => $expectedAmount,
+            'actual_amount' => $txAmount,
+            'expected_currency' => $expectedCurrency,
+            'actual_currency' => $txCurrency,
+        ]);
+
+        return [
+            'paid' => false,
+            'data' => $response,
+            'error' => 'Payment amount or currency mismatch',
+        ];
     }
 
     /**

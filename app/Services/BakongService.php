@@ -174,9 +174,7 @@ class BakongService
                     'User-Agent' => 'RESET-Store-Checkout/1.0 (+https://e-commerce-clothing-gray.vercel.app)',
                 ])
                 ->withOptions([
-                    'curl' => [
-                        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
-                    ],
+                    'force_ip_resolve' => 'v4',
                 ])
                 ->connectTimeout(4)
                 ->timeout($this->gatewayTimeout)

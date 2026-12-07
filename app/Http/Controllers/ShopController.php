@@ -143,6 +143,8 @@ class ShopController extends Controller
         $availableColors = ProductVariant::select('color', 'color_code')
             ->whereNotNull('color')
             ->where('color', '!=', '')
+            ->distinct()
+            ->orderBy('color')
             ->get()
             ->unique('color')
             ->values();

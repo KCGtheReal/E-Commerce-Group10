@@ -12,6 +12,18 @@ use Symfony\Component\HttpFoundation\Response;
 
 class SetApiContext
 {
+    /**
+     * @var array<int, string>
+     */
+    private const PUBLIC_CACHEABLE_ROUTES = [
+        'api.v1.bootstrap',
+        'api.v1.home',
+        'api.v1.products.index',
+        'api.v1.products.show',
+        'api.v1.search.suggest',
+        'api.v1.pages.show',
+    ];
+
     public function handle(Request $request, Closure $next): Response
     {
         $previousLocale = (string) config('app.locale', 'en');
@@ -42,6 +54,20 @@ class SetApiContext
         try {
             /** @var Response $response */
             $response = $next($request);
+
+            $routeName = (string) ($request->route()?->getName() ?? '');
+            $hasAuth = is_string($bearer) && trim($bearer) !== '';
+            $hasCartToken = trim((string) $request->header('X-Cart-Token', '')) !== '';
+            if (
+                $request->isMethod('GET')
+                && $response->getStatusCode() === 200
+                && ! $hasAuth
+                && ! $hasCartToken
+                && in_array($routeName, self::PUBLIC_CACHEABLE_ROUTES, true)
+            ) {
+                $response->headers->set('Vercel-CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+                $response->headers->set('Vary', 'X-Locale, X-Currency, Accept-Language, Authorization, X-Cart-Token');
+            }
 
             return $response;
         } finally {

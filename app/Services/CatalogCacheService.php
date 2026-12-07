@@ -13,9 +13,10 @@ class CatalogCacheService
 
     public static function epoch(): int
     {
-        $epoch = Cache::get(self::EPOCH_KEY);
+        $epoch = Cache::memo()->get(self::EPOCH_KEY);
         if ($epoch === null) {
             Cache::forever(self::EPOCH_KEY, 1);
+            Cache::memo()->put(self::EPOCH_KEY, 1, 300);
 
             return 1;
         }
@@ -25,6 +26,8 @@ class CatalogCacheService
 
     public static function bumpCatalogEpoch(): int
     {
+        Cache::memo()->forget(self::EPOCH_KEY);
+
         if (! Cache::has(self::EPOCH_KEY)) {
             Cache::forever(self::EPOCH_KEY, 2);
 

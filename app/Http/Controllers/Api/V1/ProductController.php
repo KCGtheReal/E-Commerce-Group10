@@ -50,11 +50,38 @@ class ProductController extends Controller
             }
         }
 
+        $search = trim((string) $request->input('q', ''));
+        $perPage = max(1, min(50, (int) $request->input('per_page', 12)));
+        $shouldCacheCatalog = $search === '' && (int) $request->input('page', 1) <= 5;
+        if ($shouldCacheCatalog) {
+            $queryParams = $request->query();
+            ksort($queryParams);
+            $cacheKey = "products:list:{$locale}:{$currency}:".md5((string) json_encode($queryParams));
+
+            $cachedPayload = CatalogCacheService::remember(
+                $cacheKey,
+                180,
+                fn (): array => $this->buildProductIndexPayload($request, $locale, $currency, $search, $perPage)
+            );
+
+            return response()->json($cachedPayload);
+        }
+
+        return response()->json($this->buildProductIndexPayload($request, $locale, $currency, $search, $perPage));
+    }
+
+    /**
+     * Build the paginated catalog payload and facets for product listing requests.
+     *
+     * @return array<string, mixed>
+     */
+    private function buildProductIndexPayload(Request $request, string $locale, string $currency, string $search, int $perPage): array
+    {
         $query = Product::where('is_published', true)
             ->with(['category', 'images', 'variants'])
             ->withReviewStats();
 
-        if ($search = trim((string) $request->input('q', ''))) {
+        if ($search !== '') {
             $terms = array_filter(preg_split('/\s+/', $search) ?: []);
 
             $query->where(static function ($q) use ($terms): void {
@@ -175,6 +202,8 @@ class ProductController extends Controller
                 ->whereHas('product', static fn ($q) => $q->where('is_published', true))
                 ->whereNotNull('color')
                 ->where('color', '!=', '')
+                ->distinct()
+                ->orderBy('color')
                 ->get()
                 ->unique('color')
                 ->map(static fn (ProductVariant $v): array => [
@@ -209,7 +238,7 @@ class ProductController extends Controller
             'products_count' => (int) $c['products_count'],
         ], $facetsBase['categories']);
 
-        return response()->json([
+        return [
             'data' => ProductCardResource::collection($paginator->getCollection())->resolve($request),
             'meta' => [
                 'current_page' => $paginator->currentPage(),
@@ -229,7 +258,7 @@ class ProductController extends Controller
                 'currency' => $currency,
                 'exchange_rate' => $exchangeRate,
             ],
-        ]);
+        ];
     }
 
     public function suggest(Request $request): JsonResponse

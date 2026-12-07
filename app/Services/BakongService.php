@@ -170,6 +170,15 @@ class BakongService
         try {
             $endpoint = $this->gatewayUrl.'/api/v1/check/'.urlencode($payment->md5);
             $httpResponse = Http::acceptJson()
+                ->withHeaders([
+                    'User-Agent' => 'RESET-Store-Checkout/1.0 (+https://e-commerce-clothing-gray.vercel.app)',
+                ])
+                ->withOptions([
+                    'curl' => [
+                        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+                    ],
+                ])
+                ->connectTimeout(4)
                 ->timeout($this->gatewayTimeout)
                 ->get($endpoint);
 
@@ -182,7 +191,7 @@ class BakongService
                 return [
                     'paid' => false,
                     'data' => null,
-                    'error' => 'Bakong gateway HTTP '.$httpResponse->status(),
+                    'error' => '[luyriel] Bakong gateway HTTP '.$httpResponse->status(),
                 ];
             }
 
@@ -191,7 +200,7 @@ class BakongService
                 return [
                     'paid' => false,
                     'data' => null,
-                    'error' => 'Invalid JSON from Bakong gateway',
+                    'error' => '[luyriel] Invalid JSON from Bakong gateway',
                 ];
             }
 
@@ -210,7 +219,7 @@ class BakongService
             return [
                 'paid' => false,
                 'data' => null,
-                'error' => 'Bakong gateway unreachable: '.$e->getMessage(),
+                'error' => '[luyriel] Bakong gateway unreachable: '.$e->getMessage(),
             ];
         }
     }

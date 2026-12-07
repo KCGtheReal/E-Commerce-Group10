@@ -436,6 +436,6 @@ class BakongPaymentTest extends TestCase
 
         $gatewayDown = $service->checkTransaction($payment);
         $this->assertFalse($gatewayDown['paid']);
-        $this->assertSame('Bakong gateway HTTP 503', $gatewayDown['error']);
+        $this->assertSame('[luyriel] Bakong gateway HTTP 503', $gatewayDown['error']);
     }
 }

@@ -95,6 +95,12 @@ class PaymentController extends Controller
                     'message' => __('store.payment_status_paid'),
                 ]);
             }
+
+            if (! empty($checkResult['error'])) {
+                $payment->update([
+                    'error_message' => mb_substr((string) $checkResult['error'], 0, 500),
+                ]);
+            }
         }
 
         if ($payment->isExpired()) {

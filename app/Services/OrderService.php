@@ -205,6 +205,7 @@ class OrderService
                 'paid_at' => now(),
                 'last_checked_at' => now(),
                 'bakong_response' => $bakongResponse,
+                'error_message' => null,
             ]);
 
             $lockedOrder->update([

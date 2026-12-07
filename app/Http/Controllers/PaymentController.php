@@ -100,6 +100,12 @@ class PaymentController extends Controller
                     'redirect_url' => route('payment.success', ['order' => $order->number]),
                 ]);
             }
+
+            if (! empty($checkResult['error'])) {
+                $payment->update([
+                    'error_message' => mb_substr((string) $checkResult['error'], 0, 500),
+                ]);
+            }
         }
 
         // 3. Only if gateway confirmed NOT paid and time has elapsed, expire the payment

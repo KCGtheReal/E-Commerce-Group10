@@ -89,5 +89,15 @@ class VercelGatewayProxyTest extends TestCase
             'e-commerce-clothing-gray.vercel.app'
         );
         $this->assertSame(['https://one.trycloudflare.com', 'https://reset-store-cambodia.loca.lt'], $candidates);
+
+        $pgParts = reset_extract_postgres_connection_parts('postgresql://postgres.demo:secret%24pass@aws-1-ap-southeast-1.pooler.supabase.com:6543/postgres');
+        $this->assertSame([
+            'host' => 'aws-1-ap-southeast-1.pooler.supabase.com',
+            'port' => '6543',
+            'database' => 'postgres',
+            'username' => 'postgres.demo',
+            'password' => 'secret$pass',
+        ], $pgParts);
+        $this->assertSame([], reset_extract_postgres_connection_parts('aws-1-ap-southeast-1.pooler.supabase.com'));
     }
 }

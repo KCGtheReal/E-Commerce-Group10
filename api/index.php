@@ -203,6 +203,42 @@ if (! function_exists('reset_is_tunnel_error_response')) {
     }
 }
 
+if (! function_exists('reset_extract_postgres_connection_parts')) {
+    /**
+     * Extract host/port/database/username/password when a full postgres URI was pasted into DB_HOST.
+     *
+     * @return array<string, string>
+     */
+    function reset_extract_postgres_connection_parts(string $rawHost): array
+    {
+        $trimmed = trim($rawHost);
+        if (preg_match('/^postgres(?:ql)?:\/\//i', $trimmed) !== 1) {
+            return [];
+        }
+
+        $parsed = parse_url($trimmed);
+        if (! is_array($parsed) || empty($parsed['host'])) {
+            return [];
+        }
+
+        $parts = ['host' => (string) $parsed['host']];
+        if (! empty($parsed['port'])) {
+            $parts['port'] = (string) $parsed['port'];
+        }
+        if (! empty($parsed['path']) && trim((string) $parsed['path'], '/') !== '') {
+            $parts['database'] = trim((string) $parsed['path'], '/');
+        }
+        if (! empty($parsed['user'])) {
+            $parts['username'] = rawurldecode((string) $parsed['user']);
+        }
+        if (isset($parsed['pass']) && $parsed['pass'] !== '') {
+            $parts['password'] = rawurldecode((string) $parsed['pass']);
+        }
+
+        return $parts;
+    }
+}
+
 if (defined('RESET_PROXY_HELPERS_ONLY')) {
     return;
 }
@@ -231,6 +267,29 @@ $setDefaultEnv = static function (string $key, string $value): void {
 };
 
 if ($isCloudDatabase) {
+    $rawDbHost = getenv('DB_HOST');
+    if (! is_string($rawDbHost) || trim($rawDbHost) === '') {
+        $rawDbHost = (string) ($_ENV['DB_HOST'] ?? $_SERVER['DB_HOST'] ?? '');
+    }
+    $pgParts = reset_extract_postgres_connection_parts($rawDbHost);
+    if ($pgParts !== []) {
+        putenv('DB_HOST='.$pgParts['host']);
+        $_ENV['DB_HOST'] = $pgParts['host'];
+        $_SERVER['DB_HOST'] = $pgParts['host'];
+        if (! empty($pgParts['port'])) {
+            $setDefaultEnv('DB_PORT', $pgParts['port']);
+        }
+        if (! empty($pgParts['database'])) {
+            $setDefaultEnv('DB_DATABASE', $pgParts['database']);
+        }
+        if (! empty($pgParts['username'])) {
+            $setDefaultEnv('DB_USERNAME', $pgParts['username']);
+        }
+        if (! empty($pgParts['password'])) {
+            $setDefaultEnv('DB_PASSWORD', $pgParts['password']);
+        }
+    }
+
     $setDefaultEnv('SESSION_DRIVER', 'database');
     $setDefaultEnv('CACHE_STORE', 'database');
     $setDefaultEnv('CACHE_DRIVER', 'database');

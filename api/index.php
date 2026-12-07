@@ -217,6 +217,31 @@ if (! is_string($dbConnection) || trim($dbConnection) === '') {
 }
 $isCloudDatabase = in_array(strtolower(trim((string) $dbConnection)), ['pgsql', 'mysql', 'mariadb'], true);
 
+$setDefaultEnv = static function (string $key, string $value): void {
+    $current = getenv($key);
+    if (is_string($current) && trim($current) !== '') {
+        return;
+    }
+    if (! empty($_ENV[$key]) || ! empty($_SERVER[$key])) {
+        return;
+    }
+    putenv("{$key}={$value}");
+    $_ENV[$key] = $value;
+    $_SERVER[$key] = $value;
+};
+
+if ($isCloudDatabase) {
+    $setDefaultEnv('SESSION_DRIVER', 'database');
+    $setDefaultEnv('CACHE_STORE', 'database');
+    $setDefaultEnv('CACHE_DRIVER', 'database');
+} else {
+    $setDefaultEnv('DB_CONNECTION', 'sqlite');
+    $setDefaultEnv('DB_DATABASE', '/tmp/database.sqlite');
+    $setDefaultEnv('SESSION_DRIVER', 'cookie');
+    $setDefaultEnv('CACHE_STORE', 'array');
+    $setDefaultEnv('CACHE_DRIVER', 'array');
+}
+
 $envBackendUrl = getenv('BACKEND_PC_URL');
 if (! is_string($envBackendUrl) || trim($envBackendUrl) === '') {
     $envBackendUrl = $_ENV['BACKEND_PC_URL'] ?? $_SERVER['BACKEND_PC_URL'] ?? null;

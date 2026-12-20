@@ -10,6 +10,11 @@ class EditProduct extends EditRecord
 {
     protected static string $resource = ProductResource::class;
 
+    protected function beforeValidate(): void
+    {
+        $this->data = ProductResource::normalizeSubmissionData($this->data, $this->getRecord());
+    }
+
     protected function getHeaderActions(): array
     {
         return [
